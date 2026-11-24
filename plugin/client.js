@@ -406,6 +406,9 @@ window.__ModuleLoader__.load({
     const NS = 'autoReel'
     const PANEL_ID = '@local/auto-reel/panel'
     const PANEL_KIND = 'auto-reel'
+    // 海报墙是第二个右栏页签：窄栏就是"收起"形态，宿主右栏的展开按钮就是宽屏形态
+    const WALL_ID = '@local/auto-reel/wall'
+    const WALL_KIND = 'auto-reel-wall'
     const THEME_KEY = 'autoreel.panel.theme'
     const PRESETS = [
       { id: 'compact', pre: 2, post: 1 },
@@ -485,7 +488,40 @@ window.__ModuleLoader__.load({
         'unit.segments': '段',
         'unit.kill': '击杀',
         'unit.seg': '段',
-        'unit.more': '另有 {n} 条'
+        'unit.more': '另有 {n} 条',
+        'wall.tab': '海报墙',
+        'wall.loading': '读取作品库…',
+        'wall.error': '读取作品库失败',
+        'wall.errorHint': '确认输出目录可读、ffmpeg 在 PATH 里，然后重试。',
+        'wall.retry': '重试',
+        'wall.empty': '还没有成片',
+        'wall.emptyHint': '剪一条回放，成片会自动出现在这里。',
+        'wall.play': '播放',
+        'wall.close': '收起',
+        'wall.reveal': '打开目录',
+        'wall.fav': '收藏',
+        'wall.search': '搜素材名 / 受害者…',
+        'wall.refresh': '刷新',
+        'wall.latest': '最新一部',
+        'wall.unanalyzed': '这部还没有分析数据',
+        'wall.noMatch': '没有符合条件的成片',
+        'wall.noMatchHint': '换个筛选或清空搜索。',
+        'wall.clearFilters': '清空筛选',
+        'wall.filter.all': '全部',
+        'wall.filter.five': '5 杀+',
+        'wall.filter.four': '4 杀',
+        'wall.filter.three': '≤3 杀',
+        'wall.filter.fav': '收藏',
+        'wall.sort.new': '最新',
+        'wall.sort.long': '最长',
+        'wall.sort.kills': '杀数',
+        'wall.view.poster': '海报',
+        'wall.view.thumb': '缩略图',
+        'wall.footer.reels': '部成片',
+        'wall.footer.kills': '次击杀',
+        'wall.footer.unknown': '部待分析',
+        'wall.partialNote': '「待分析」的成片是在这一版之前剪的，旁边没有 kills.json。重剪一次就会带上杀数、受害者与击杀打点。',
+        'wall.back': '返回设置'
       },
       en: {
         'tab.title': 'AutoReel',
@@ -559,7 +595,40 @@ window.__ModuleLoader__.load({
         'unit.segments': 'segments',
         'unit.kill': 'kill',
         'unit.seg': 'clip',
-        'unit.more': '{n} more'
+        'unit.more': '{n} more',
+        'wall.tab': 'Poster wall',
+        'wall.loading': 'Loading library…',
+        'wall.error': 'Could not load the library',
+        'wall.errorHint': 'Check that the output folder is readable and ffmpeg is on PATH, then retry.',
+        'wall.retry': 'Retry',
+        'wall.empty': 'No reels yet',
+        'wall.emptyHint': 'Cut a replay and its reel shows up here.',
+        'wall.play': 'Play',
+        'wall.close': 'Collapse',
+        'wall.reveal': 'Open folder',
+        'wall.fav': 'Favorite',
+        'wall.search': 'Search replay or victim…',
+        'wall.refresh': 'Refresh',
+        'wall.latest': 'latest',
+        'wall.unanalyzed': 'No analysis data for this reel',
+        'wall.noMatch': 'No reels match',
+        'wall.noMatchHint': 'Try another filter or clear the search.',
+        'wall.clearFilters': 'Clear filters',
+        'wall.filter.all': 'All',
+        'wall.filter.five': '5+ kills',
+        'wall.filter.four': '4 kills',
+        'wall.filter.three': '≤3 kills',
+        'wall.filter.fav': 'Favorites',
+        'wall.sort.new': 'Newest',
+        'wall.sort.long': 'Longest',
+        'wall.sort.kills': 'Kills',
+        'wall.view.poster': 'Poster',
+        'wall.view.thumb': 'Thumbnail',
+        'wall.footer.reels': 'reels',
+        'wall.footer.kills': 'kills',
+        'wall.footer.unknown': 'unanalyzed',
+        'wall.partialNote': 'Reels marked unanalyzed were cut before this version, so they have no kills.json. Re-cut once and they gain kill counts, victims and kill markers.',
+        'wall.back': 'Back to settings'
       }
     }
 
@@ -954,6 +1023,413 @@ window.__ModuleLoader__.load({
       return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
     }
 
+    // ── 海报墙（作品库）───────────────────────────────────────────
+    // 数据只有一处来源：/api/library（Host 读 out/<素材>/ 里的成片 + kills.json + poster.jpg）。
+    // 版式沿用设计稿：Hero + 筛选/搜索/排序 + 海报网格 + 就地展开的播放器。
+    // 不用 fixed 定位做播放器弹层 —— 右栏在展开动画里带 transform，fixed 会被裁。
+    const WALL_CSS = `
+.arw {
+  --arw-coral: #ff4655;
+  --arw-line: color-mix(in srgb, currentColor 14%, transparent);
+  --arw-dim: color-mix(in srgb, currentColor 55%, transparent);
+  height: 100%; overflow: auto; padding: 12px 12px 28px;
+  font-size: 12px;
+}
+.arw-hero { position: relative; border-radius: 14px; overflow: hidden; margin-bottom: 12px; }
+.arw-hero img { display: block; width: 100%; aspect-ratio: 16 / 7; object-fit: cover; }
+.arw-hero::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(to top, rgba(6,8,13,.94) 4%, rgba(6,8,13,.45) 46%, rgba(6,8,13,.1) 78%);
+}
+.arw-hero-body { position: absolute; inset: auto 0 0 0; padding: 12px 13px; z-index: 1; color: #eef1f7; }
+.arw-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 7px; }
+.arw-chip {
+  padding: 2px 7px; border-radius: 6px; font-size: 10px; font-weight: 700;
+  background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.18);
+}
+.arw-chip-hot { background: var(--arw-coral); border-color: transparent; color: #fff; }
+.arw-hero h2 { margin: 0 0 3px; font-size: 17px; line-height: 1.2; letter-spacing: -.2px; }
+.arw-hero .arw-hero-meta { font-size: 10.5px; opacity: .82; }
+.arw-hero-actions { display: flex; gap: 6px; margin-top: 9px; }
+.arw-btn {
+  appearance: none; cursor: pointer; font: inherit; font-size: 11px; font-weight: 700;
+  padding: 6px 11px; border-radius: 8px; border: 1px solid transparent;
+  background: rgba(255,255,255,.14); color: #eef1f7;
+}
+.arw-btn:hover { background: rgba(255,255,255,.22); }
+.arw-btn-primary { background: var(--arw-coral); color: #fff; }
+.arw-btn-primary:hover { background: #ff5b69; }
+.arw-btn-quiet { background: transparent; border-color: var(--arw-line); color: inherit; }
+.arw-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 11px; }
+.arw-pill {
+  appearance: none; cursor: pointer; font: inherit; font-size: 11px; font-weight: 600;
+  padding: 5px 9px; border-radius: 8px; border: 1px solid transparent;
+  background: transparent; color: var(--arw-dim);
+}
+.arw-pill:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+.arw-pill[data-on="1"] { background: color-mix(in srgb, currentColor 12%, transparent); color: inherit; border-color: var(--arw-line); }
+.arw-pill .n { opacity: .6; margin-left: 4px; font-variant-numeric: tabular-nums; }
+.arw-spacer { flex: 1; }
+.arw-search {
+  display: flex; align-items: center; gap: 5px; padding: 5px 8px; border-radius: 8px;
+  border: 1px solid var(--arw-line);
+}
+.arw-search input {
+  appearance: none; border: 0; outline: none; background: transparent; color: inherit;
+  font: inherit; font-size: 11px; width: 108px;
+}
+.arw-grid {
+  display: grid; gap: 9px;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+}
+.arw-grid[data-view="thumb"] { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+.arw-card {
+  position: relative; border-radius: 10px; overflow: hidden; cursor: pointer;
+  aspect-ratio: 2 / 3; border: 1px solid var(--arw-line); background: rgba(0,0,0,.25);
+  transition: transform 200ms cubic-bezier(.22,1,.36,1), border-color 160ms;
+}
+.arw-grid[data-view="thumb"] .arw-card { aspect-ratio: 16 / 9; }
+.arw-card:hover { transform: translateY(-3px); border-color: color-mix(in srgb, currentColor 34%, transparent); }
+.arw-card img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 58% center; }
+.arw-grid[data-view="thumb"] .arw-card img { object-position: center; }
+.arw-card::before {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(to top, rgba(6,8,13,.96) 2%, rgba(6,8,13,.5) 36%, rgba(6,8,13,.06) 64%);
+}
+.arw-card-top { position: absolute; top: 6px; left: 6px; right: 6px; display: flex; justify-content: space-between; gap: 4px; }
+.arw-card-left { display: flex; align-items: center; gap: 4px; }
+.arw-badge {
+  padding: 2px 6px; border-radius: 5px; font-size: 9.5px; font-weight: 800; letter-spacing: .3px;
+  background: rgba(0,0,0,.66); color: #eaeef6; border: 1px solid rgba(255,255,255,.16);
+}
+.arw-badge[data-tier="ace"] { color: #ffb3bb; border-color: rgba(255,70,85,.5); }
+.arw-badge[data-unknown="1"] { color: rgba(255,255,255,.5); }
+.arw-card-right { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
+.arw-dur { padding: 2px 5px; border-radius: 5px; font-size: 9.5px; font-weight: 700; background: rgba(0,0,0,.66); color: #fff; }
+.arw-var { padding: 1px 5px; border-radius: 5px; font-size: 9px; font-weight: 700; background: rgba(255,70,85,.24); color: #ffc7cc; }
+.arw-card-foot { position: absolute; inset: auto 0 0 0; padding: 7px 8px 8px; color: #eef1f7; }
+.arw-card-foot h4 { margin: 0; font-size: 11px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.arw-card-foot .m { margin-top: 2px; font-size: 9.5px; opacity: .78; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.arw-fav {
+  appearance: none; cursor: pointer; width: 20px; height: 20px; border-radius: 5px;
+  display: grid; place-items: center; padding: 0;
+  border: 1px solid rgba(255,255,255,.16); background: rgba(0,0,0,.5); color: rgba(255,255,255,.72);
+  opacity: 0; transition: opacity 140ms;
+}
+.arw-card:hover .arw-fav { opacity: 1; }
+.arw-fav[data-on="1"] { opacity: 1; color: #f5c04a; border-color: rgba(245,192,74,.45); background: rgba(245,192,74,.16); }
+.arw-fav svg { width: 11px; height: 11px; }
+.arw-stage { border-radius: 14px; overflow: hidden; border: 1px solid var(--arw-line); margin-bottom: 12px; background: #000; }
+.arw-stage video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
+.arw-stage-bar {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between;
+  padding: 8px 10px; background: color-mix(in srgb, currentColor 6%, transparent);
+}
+.arw-stage-bar .t { font-size: 11.5px; font-weight: 700; }
+.arw-stage-meta { display: flex; flex-wrap: wrap; gap: 10px; padding: 8px 10px; font-size: 10.5px; opacity: .8; }
+.arw-empty { padding: 26px 14px; text-align: center; border: 1px dashed var(--arw-line); border-radius: 12px; }
+.arw-empty p { margin: 4px 0 10px; font-size: 11px; opacity: .7; }
+.arw-note { margin-top: 10px; font-size: 10px; line-height: 1.6; opacity: .55; }
+`
+
+    const WALL_FAV_KEY = 'autoreel.wall.favs'
+
+    function wallLoadFavs () {
+      try {
+        const raw = localStorage.getItem(WALL_FAV_KEY)
+        return new Set(raw ? JSON.parse(raw) : [])
+      } catch { return new Set() }
+    }
+
+    function wallSaveFavs (set) {
+      try { localStorage.setItem(WALL_FAV_KEY, JSON.stringify([...set])) } catch {}
+    }
+
+    /** 2026.11.21 - 23.24.02.04 → 11月21日 23:24（拿不到地图/特工名，就把已有信息排好看点） */
+    function wallTitle (stem) {
+      const m = /(\d{4})\.(\d{2})\.(\d{2})\s*-\s*(\d{2})\.(\d{2})/.exec(String(stem ?? ''))
+      if (!m) return String(stem ?? '')
+      return `${Number(m[2])}月${Number(m[3])}日 ${m[4]}:${m[5]}`
+    }
+
+    function wallClock (seconds) {
+      const s = Math.max(0, Number(seconds) || 0)
+      return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
+    }
+
+    function wallBadge (item) {
+      if (item.tierLabel) return { text: item.tierLabel, tier: item.tier, unknown: false }
+      if (typeof item.kills === 'number') return { text: `${item.kills} 杀`, tier: null, unknown: false }
+      return { text: '待分析', tier: null, unknown: true }
+    }
+
+    const WALL_FILTERS = [
+      { key: 'all', label: 'wall.filter.all', test: () => true },
+      { key: '5k', label: 'wall.filter.five', test: (i) => (i.kills ?? 0) >= 5 },
+      { key: '4k', label: 'wall.filter.four', test: (i) => i.kills === 4 },
+      { key: '3k', label: 'wall.filter.three', test: (i) => typeof i.kills === 'number' && i.kills <= 3 },
+      { key: 'fav', label: 'wall.filter.fav', test: (i) => WALL_FAV_SET.has(i.id) }
+    ]
+    // 收藏筛选要读得到当前组件状态，用一个模块级引用（每次渲染前更新）
+    let WALL_FAV_SET = new Set()
+
+    function AutoReelWall ({ t }) {
+      const [data, setData] = useState(null)
+      const [loading, setLoading] = useState(true)
+      const [error, setError] = useState(null)
+      const [tick, setTick] = useState(0)
+      const [filter, setFilter] = useState('all')
+      const [query, setQuery] = useState('')
+      const [sort, setSort] = useState('new')
+      const [view, setView] = useState('poster')
+      const [activeId, setActiveId] = useState(null)
+      const [favs, setFavs] = useState(wallLoadFavs)
+      WALL_FAV_SET = favs
+
+      useEffect(() => {
+        let alive = true
+        setLoading(true)
+        fetch(`${API}/library`, { headers: { accept: 'application/json' } })
+          .then((response) => response.json().then((body) => ({ ok: response.ok, body })))
+          .then(({ ok, body }) => {
+            if (!alive) return
+            if (!ok || !body || !Array.isArray(body.items)) {
+              setError((body && body.error) || t('wall.error'))
+              return
+            }
+            setData(body)
+            setError(null)
+          })
+          .catch((err) => { if (alive) setError(String((err && err.message) || err)) })
+          .finally(() => { if (alive) setLoading(false) })
+        return () => { alive = false }
+      }, [tick])
+
+      const items = (data && data.items) || []
+      const active = items.find((i) => i.id === activeId) || null
+
+      const visible = useMemo(() => {
+        const rule = WALL_FILTERS.find((f) => f.key === filter) || WALL_FILTERS[0]
+        const q = query.trim().toLowerCase()
+        const list = items
+          .filter((i) => rule.test(i))
+          .filter((i) => !q || `${i.stem} ${i.variant} ${i.localId || ''} ${(i.victims || []).join(' ')}`.toLowerCase().includes(q))
+        const cmp = sort === 'long'
+          ? (a, b) => (b.duration || 0) - (a.duration || 0)
+          : sort === 'kills'
+            ? (a, b) => (b.kills ?? -1) - (a.kills ?? -1)
+            : (a, b) => b.mtime - a.mtime
+        return list.sort(cmp)
+      }, [items, filter, query, sort])
+
+      const toggleFav = useCallback((id) => {
+        setFavs((prev) => {
+          const next = new Set(prev)
+          if (next.has(id)) next.delete(id)
+          else next.add(id)
+          wallSaveFavs(next)
+          return next
+        })
+      }, [])
+
+      const reveal = useCallback((item) => {
+        fetch(`${API}/reveal`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ stem: item.stem })
+        }).catch(() => {})
+      }, [])
+
+      const summary = (data && data.summary) || { reels: 0, kills: 0, unanalyzed: 0 }
+      const heroItem = active || visible[0] || items[0] || null
+
+      const counts = {
+        all: items.length,
+        '5k': items.filter((i) => (i.kills ?? 0) >= 5).length,
+        '4k': items.filter((i) => i.kills === 4).length,
+        '3k': items.filter((i) => typeof i.kills === 'number' && i.kills <= 3).length,
+        fav: items.filter((i) => favs.has(i.id)).length
+      }
+
+      if (loading && !data) {
+        return h('div', { className: 'arw' }, h('div', { className: 'arw-empty' }, t('wall.loading')))
+      }
+      if (error) {
+        return h('div', { className: 'arw' },
+          h('div', { className: 'arw-empty' },
+            h('div', null, error),
+            h('p', null, data ? '' : t('wall.errorHint')),
+            h('button', { type: 'button', className: 'arw-btn', onClick: () => setTick((v) => v + 1) }, t('wall.retry'))
+          )
+        )
+      }
+      if (items.length === 0) {
+        return h('div', { className: 'arw' },
+          h('div', { className: 'arw-empty' },
+            h('strong', null, t('wall.empty')),
+            h('p', null, t('wall.emptyHint')),
+            h('button', { type: 'button', className: 'arw-btn', onClick: () => setTick((v) => v + 1) }, t('wall.retry'))
+          )
+        )
+      }
+
+      const heroBadge = heroItem ? wallBadge(heroItem) : null
+      const hero = heroItem && h('section', { className: 'arw-hero' },
+        heroItem.posterUrl
+          ? h('img', { src: heroItem.posterUrl, alt: '' })
+          : h('div', { style: { aspectRatio: '16 / 7', background: 'linear-gradient(135deg,#1c2434,#0d1219)' } }),
+        h('div', { className: 'arw-hero-body' },
+          h('div', { className: 'arw-chips' },
+            heroBadge && h('span', { className: 'arw-chip arw-chip-hot', key: 'b' }, heroBadge.text),
+            heroItem.resolution && h('span', { className: 'arw-chip', key: 'r' }, `${heroItem.resolution} · ${heroItem.fps}fps`),
+            h('span', { className: 'arw-chip', key: 'd' }, `${(heroItem.duration || 0).toFixed(1)}s`),
+            heroItem.variant && h('span', { className: 'arw-chip', key: 'v' }, heroItem.variant)
+          ),
+          h('h2', null, wallTitle(heroItem.stem), active ? null : h('span', { style: { fontSize: '10.5px', opacity: .7, marginLeft: 6 } }, t('wall.latest'))),
+          h('div', { className: 'arw-hero-meta' },
+            [heroItem.stem, `${heroItem.sizeMb} MB`, heroItem.localId || ''].filter(Boolean).join(' · ')
+          ),
+          h('div', { className: 'arw-hero-actions' },
+            h('button', {
+              type: 'button',
+              className: 'arw-btn arw-btn-primary',
+              onClick: () => setActiveId(heroItem.id)
+            }, t('wall.play')),
+            h('button', {
+              type: 'button',
+              className: 'arw-btn',
+              onClick: () => reveal(heroItem)
+            }, t('wall.reveal'))
+          )
+        )
+      )
+
+      const stage = active && h('section', { className: 'arw-stage' },
+        h('video', {
+          key: active.id,
+          src: active.mediaUrl,
+          poster: active.posterUrl || undefined,
+          controls: true,
+          autoPlay: true,
+          playsInline: true,
+          preload: 'metadata'
+        }),
+        h('div', { className: 'arw-stage-bar' },
+          h('span', { className: 't' }, `${wallTitle(active.stem)}${active.variant ? ` · ${active.variant}` : ''}`),
+          h('span', { style: { display: 'flex', gap: 6 } },
+            h('button', { type: 'button', className: 'arw-btn arw-btn-quiet', onClick: () => reveal(active) }, t('wall.reveal')),
+            h('button', { type: 'button', className: 'arw-btn arw-btn-quiet', onClick: () => setActiveId(null) }, t('wall.close'))
+          )
+        ),
+        h('div', { className: 'arw-stage-meta' },
+          h('span', null, `${active.width}×${active.height} @${active.fps}`),
+          h('span', null, `${(active.duration || 0).toFixed(2)}s`),
+          h('span', null, `${active.sizeMb} MB`),
+          typeof active.kills === 'number' ? h('span', null, `${active.kills} 杀 / ${active.segments} 段`) : h('span', null, t('wall.unanalyzed')),
+          active.victims && active.victims.length > 0 ? h('span', null, active.victims.join('、')) : null
+        )
+      )
+
+      const toolbar = h('div', { className: 'arw-toolbar' },
+        ...WALL_FILTERS.map((f) => h('button', {
+          key: f.key,
+          type: 'button',
+          className: 'arw-pill',
+          'data-on': filter === f.key ? '1' : '0',
+          onClick: () => setFilter(f.key)
+        }, t(f.label), h('span', { className: 'n' }, counts[f.key]))),
+        h('span', { className: 'arw-spacer' }),
+        h('label', { className: 'arw-search' },
+          h('input', {
+            type: 'search',
+            value: query,
+            placeholder: t('wall.search'),
+            onChange: (e) => setQuery(e.target.value)
+          })
+        ),
+        h('button', {
+          type: 'button',
+          className: 'arw-pill',
+          onClick: () => setSort(sort === 'new' ? 'long' : sort === 'long' ? 'kills' : 'new')
+        }, t(`wall.sort.${sort}`)),
+        h('button', {
+          type: 'button',
+          className: 'arw-pill',
+          'data-on': view === 'thumb' ? '1' : '0',
+          onClick: () => setView(view === 'poster' ? 'thumb' : 'poster')
+        }, view === 'poster' ? t('wall.view.poster') : t('wall.view.thumb')),
+        h('button', {
+          type: 'button',
+          className: 'arw-pill',
+          onClick: () => setTick((v) => v + 1)
+        }, t('wall.refresh'))
+      )
+
+      const cards = visible.map((item) => {
+        const badge = wallBadge(item)
+        const fav = favs.has(item.id)
+        const meta = [`${(item.duration || 0).toFixed(1)}s`, `${item.sizeMb} MB`]
+        if (typeof item.kills === 'number') meta.push(`${item.kills} 杀`)
+        return h('article', {
+          key: item.id,
+          className: 'arw-card',
+          role: 'button',
+          tabIndex: 0,
+          title: item.stem,
+          onClick: () => setActiveId(item.id),
+          onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setActiveId(item.id) } }
+        },
+        item.posterUrl ? h('img', { src: item.posterUrl, alt: '', loading: 'lazy' }) : null,
+        h('div', { className: 'arw-card-top' },
+          h('div', { className: 'arw-card-left' },
+            h('span', { className: 'arw-badge', 'data-tier': badge.tier || '', 'data-unknown': badge.unknown ? '1' : '0' }, badge.text),
+            h('button', {
+              type: 'button',
+              className: 'arw-fav',
+              'data-on': fav ? '1' : '0',
+              title: t('wall.fav'),
+              onClick: (e) => { e.stopPropagation(); toggleFav(item.id) }
+            }, '★')
+          ),
+          h('div', { className: 'arw-card-right' },
+            h('span', { className: 'arw-dur' }, wallClock(item.duration)),
+            item.variant ? h('span', { className: 'arw-var' }, item.variant) : null
+          )
+        ),
+        h('div', { className: 'arw-card-foot' },
+          h('h4', null, wallTitle(item.stem)),
+          h('div', { className: 'm' }, meta.join(' · '))
+        ))
+      })
+
+      const note = (data && data.hasPartialData)
+        ? h('p', { className: 'arw-note' }, t('wall.partialNote'))
+        : null
+
+      return h('div', { className: 'arw' },
+        h('style', null, WALL_CSS),
+        stage,
+        hero,
+        toolbar,
+        visible.length === 0
+          ? h('div', { className: 'arw-empty' },
+            h('strong', null, t('wall.noMatch')),
+            h('p', null, t('wall.noMatchHint')),
+            h('button', {
+              type: 'button',
+              className: 'arw-btn',
+              onClick: () => { setFilter('all'); setQuery('') }
+            }, t('wall.clearFilters'))
+          )
+          : h('div', { className: 'arw-grid', 'data-view': view }, ...cards),
+        note,
+        h('p', { className: 'arw-note' },
+          `${t('wall.footer.reels')} ${summary.reels} · ${t('wall.footer.kills')} ${summary.kills}`
+          + (summary.unanalyzed > 0 ? ` · ${t('wall.footer.unknown')} ${summary.unanalyzed}` : '')
+        )
+      )
+    }
+
     function AutoReelPanel ({ t }) {
       const [theme, setTheme] = useState(() => {
         try { return localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light' } catch { return 'light' }
@@ -978,6 +1454,8 @@ window.__ModuleLoader__.load({
       const [revealState, setRevealState] = useState(null)
       const [picking, setPicking] = useState(null)
       const [menuOpen, setMenuOpen] = useState(false)
+      // 面板里也能直接进海报墙：右栏只显示一个页签时（或页签切换不顺手时）走这条路
+      const [wallOpen, setWallOpen] = useState(false)
       const menuRef = useRef(null)
       const triggerRef = useRef(null)
       const savedDirRef = useRef('')
@@ -1456,6 +1934,13 @@ window.__ModuleLoader__.load({
           h('button', {
             type: 'button',
             className: 'ar-icon-btn',
+            title: t('wall.tab'),
+            'aria-label': t('wall.tab'),
+            onClick: () => setWallOpen(true)
+          }, h(Icon, { name: 'film', size: 15 })),
+          h('button', {
+            type: 'button',
+            className: 'ar-icon-btn',
             title: t('theme.toggle'),
             'aria-label': t('theme.toggle'),
             'aria-pressed': theme === 'dark' ? 'true' : 'false',
@@ -1845,6 +2330,38 @@ window.__ModuleLoader__.load({
         h('span', null, t('footer.hint'))
       )
 
+      if (wallOpen) {
+        return h('div', { className: 'ar-root', 'data-theme': theme },
+          h('style', null, PANEL_CSS),
+          h('div', { className: 'ar-shell' },
+            h('header', { className: 'ar-head' },
+              h('div', { className: 'ar-brand' },
+                h('div', { className: 'ar-mark' },
+                  h(Icon, { name: 'film', size: 17, strokeWidth: 2.2 }),
+                  h('span', { className: 'ar-mark-dot' }, h('i', null))
+                ),
+                h('div', { className: 'ar-brand-text' },
+                  h('div', { className: 'ar-brand-row' },
+                    h('h1', { className: 'ar-title' }, t('wall.tab')),
+                    h('span', { className: 'ar-badge' }, t('brand.badge'))
+                  ),
+                  h('p', { className: 'ar-subtitle' }, t('brand.subtitle'))
+                )
+              ),
+              h('div', { className: 'ar-head-actions' },
+                h('button', {
+                  type: 'button',
+                  className: 'ar-ghost',
+                  title: t('wall.back'),
+                  onClick: () => setWallOpen(false)
+                }, `← ${t('wall.back')}`)
+              )
+            ),
+            h(AutoReelWall, { t })
+          )
+        )
+      }
+
       return h('div', { className: 'ar-root', 'data-theme': theme },
         h('style', null, PANEL_CSS),
         h('div', { className: 'ar-shell' },
@@ -1882,6 +2399,40 @@ window.__ModuleLoader__.load({
           name: 'tool.call.toolview',
           key: 'auto_reel'
         }, HighlightCard)), 'auto-reel: tool card')
+        // 海报墙：独立页签 + 独立 pane body（数据走 /api/library）。
+        // 用一个带兜底的 effect：万一宿主的 toc/页签契约与设置页那个不完全一样，
+        // 也只是海报墙这个页签没出来，绝不能让 apply() 抛错把整个插件带走。
+        ctx.effect(() => {
+          try {
+            return ctx.sidebarRightTabs.register({
+              id: WALL_ID,
+              kind: WALL_KIND,
+              keepMounted: true,
+              title: () => t('wall.tab'),
+              guide: [{
+                id: 'wall',
+                order: 41,
+                title: () => t('wall.tab'),
+                description: () => t('guide.description'),
+                icon: GuideGlyph
+              }]
+            })
+          } catch (error) {
+            console.warn('[auto-reel] 海报墙页签注册失败：', error)
+            return () => {}
+          }
+        }, 'auto-reel: wall tab type')
+        ctx.effect(() => {
+          try {
+            return ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+              name: 'sidebar.right.pane.tab',
+              key: WALL_ID
+            }, (props) => h(AutoReelWall, { ...props, t })))
+          } catch (error) {
+            console.warn('[auto-reel] 海报墙 pane 注册失败：', error)
+            return () => {}
+          }
+        }, 'auto-reel: wall pane body')
       }
     }
   }

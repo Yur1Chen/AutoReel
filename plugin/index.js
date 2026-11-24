@@ -14,7 +14,8 @@ import { stat } from 'node:fs/promises'
 import os from 'node:os'
 import { runPipeline } from './lib/engine.js'
 import { sendJson, sendText, readJsonBody, serveFile } from './lib/http.js'
-import { listReplays, latestReplay, listReels, stemOf } from './lib/replays.js'
+import { listReplays, latestReplay, stemOf } from './lib/replays.js'
+import { buildLibrary, summarize } from './lib/library.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO = path.resolve(HERE, '..')
@@ -24,6 +25,8 @@ const VERSION = '0.2.0'
 // 所以注册值不能带尾斜杠；拼 URL 时才加。
 const MEDIA_ROUTE = '/autoreel/media'
 const MEDIA_PREFIX = `${MEDIA_ROUTE}/`
+// media 路由放行的后缀：成片视频 + 封面图（作品库/海报墙要读后者）
+const MEDIA_EXT = new Set(['.mp4', '.m4v', '.jpg', '.jpeg', '.png', '.webp'])
 const RUNS_ROUTE = '/autoreel/api/runs'
 
 /** 插件名（Loader 行 id 由 cordis.patch.yml 决定，这里只给作业与日志用）。 */
@@ -818,8 +821,22 @@ export function apply (ctx, config) {
 
   route('exact', '/autoreel/api/library', async (req, res) => {
     try {
-      const items = (await listReels(settings.outputDir)).map((reel) => ({ ...reel, mediaUrl: mediaUrlFor(reel.stem) }))
-      sendJson(res, 200, { dir: settings.outputDir, items })
+      const items = await buildLibrary(settings.outputDir, { ffprobe: 'ffprobe', ffmpeg: 'ffmpeg' })
+      // URL 由这里拼：lib/library.js 只认目录与文件名，不关心路由前缀
+      const decorated = items.map((item) => ({
+        ...item,
+        mediaUrl: `${MEDIA_PREFIX}${encodeURIComponent(item.stem)}/${encodeURIComponent(item.file)}`,
+        posterUrl: item.posterFile
+          ? `${MEDIA_PREFIX}${encodeURIComponent(item.stem)}/${encodeURIComponent(item.posterFile)}`
+          : null
+      }))
+      sendJson(res, 200, {
+        dir: settings.outputDir,
+        items: decorated,
+        summary: summarize(decorated),
+        // 没有侧车的老成片杀数未知；前端显示「待分析」，不要当成 0 杀
+        hasPartialData: decorated.some((i) => typeof i.kills !== 'number')
+      })
     } catch (error) {
       sendJson(res, 500, { error: String(error?.message ?? error) })
     }
@@ -884,7 +901,9 @@ export function apply (ctx, config) {
     const root = path.resolve(settings.outputDir)
     const abs = path.resolve(root, rel)
     if (abs !== root && !abs.startsWith(root + path.sep)) { sendText(res, 403, 'forbidden'); return }
-    if (path.extname(abs).toLowerCase() !== '.mp4') { sendText(res, 403, 'forbidden'); return }
+    // 成片是 .mp4，封面是 .jpg（引擎写的 / 作品库按需补的）；其它类型一律不放行
+    const ext = path.extname(abs).toLowerCase()
+    if (!MEDIA_EXT.has(ext)) { sendText(res, 403, 'forbidden'); return }
     await serveFile(req, res, abs)
   })
 }

@@ -78,8 +78,21 @@ pwsh -File scripts\highlight.ps1 -Source '<...>.DVR.mp4' -Release
 3. **重建**：按屏幕占位把 OCR 结果还原成击杀事件（复活、跨回合、同屏多条），再合并抖动变体；
 4. **切片 + 拼接**：每段取「击杀前后」，段间钳制不重叠，x264 重编码后 concat。
 
+每个素材目录里留三样东西：`highlight_reel.mp4`（成片）、`kills.json`（每杀的时间/受害者/段号、
+`tier`、本机 ID）、`poster.jpg`（封面，取自场景切换帧）。后两份是给作品库/海报墙用的侧车，
+删了不影响成片，只是那一部会显示「待分析」。
+
 原理与踩过的坑见 [docs/ENGINE-NOTES.md](docs/ENGINE-NOTES.md)，插件的接口与配置见
 [docs/PLUGIN-PLAN.md](docs/PLUGIN-PLAN.md)。
+
+## 作品库（海报墙）
+
+插件右栏的第二个页签：把 `out/` 里所有成片列成海报墙——真帧封面、时长/体积/分辨率、
+杀数与连杀等级、收藏筛选、搜索、排序，点开就地播放。窄栏是「收起」形态，用右栏的展开按钮
+就是宽屏形态。
+
+`prototype/` 里有一份**零依赖的静态原型**（同一套版式，用本机真实成片驱动，双击 `index.html` 即可看），
+它是这个页签的设计基准，见 [prototype/README.md](prototype/README.md)。
 
 ## 仓库结构
 

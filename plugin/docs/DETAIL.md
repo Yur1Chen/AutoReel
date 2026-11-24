@@ -123,6 +123,36 @@ media: 1920x1080 @60fps  profile=scaled-1920x1080  scale=0.75
 
 120 秒素材默认档端到端约 20s（旧版约 51s）；`fastCopy` + `extract: keyframe` 全开约 6s，代价见 docs/BENCHMARKS.md。
 
+## 海报墙（作品库）
+
+右栏第二个页签，列出 `out/` 里的所有成片：
+
+- **数据**：`GET /autoreel/api/library` → `{ dir, items[], summary, hasPartialData }`。
+  每项带 `mediaUrl`（成片）与 `posterUrl`（封面），以及从 `kills.json` 读出的
+  `kills / segments / tier / tierLabel / localId / victims / killEvents[]`。
+  没有侧车的老成片 `kills` 为 `null`，界面显示「待分析」而不是当成 0 杀。
+- **封面**：引擎在剪辑时写 `out/<素材>/poster.jpg`（取成片里场景切换最剧烈的一帧）；
+  历史成片缺封面时，列表接口按需补一张并缓存。
+- **媒体路由**：`/autoreel/media/<素材>/<文件>` 现在放行 `.mp4` 与 `.jpg/.png/.webp`
+  （仍然只读、只允许输出目录内、带 Range）。
+- **版式**：窄栏是「收起」形态（2–4 列），用右栏标题栏的展开按钮进全屏就是宽屏形态
+  （自动 4–6 列）。播放器就地展开在墙顶，不做 fixed 弹层——右栏展开动画带 transform，
+  fixed 会被裁。
+- **设计基准**：仓库根 `prototype/` 是同一套版式的零依赖静态原型（真实成片驱动）。
+
+## 输出契约
+
+每个 `out/<素材名>/` 目录三个文件：
+
+| 文件 | 内容 |
+|---|---|
+| `highlight_reel.mp4` | 成片 |
+| `kills.json` | 侧车：`reel{file,duration,sizeMb,width,height,fps}`、`kills[]{t,timeInReel,victim,segment,timeInSegment,text}`、`segments[]{index,start,end,duration,offsetInReel,kills}`、`tier`、`maxEngagement`、`localId`、`pre/post` |
+| `poster.jpg` | 封面，960 宽，取自成片场景切换帧 |
+
+`tier` 按「单场交战击杀数」算（一段就是一个交战）：≥5 → `ace`，4 → `4k`，3 → `3k`，2 → `2k`。
+手工剪的变体（`highlight_reel_ACE.mp4` 等）只出现在作品库里，不带侧车。
+
 ## 限制
 
 - **Windows + NVIDIA 即时回放专用**：ROI 与「淡黄头像框」都按 2560×1440 的 Valorant 击杀条标定。

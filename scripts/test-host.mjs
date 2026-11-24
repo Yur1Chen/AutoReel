@@ -144,6 +144,58 @@ res = await call('/autoreel/api/cut', { method: 'POST', body: { source: path.joi
 assert.equal(res.status, 400)
 assert.match(res.json.error, /不存在/)
 console.log('[PASS] cut 不存在的源返回 400')
+// 9. 作品库：有侧车的成片带杀数/tier/封面 URL，没有侧车的老成片标成"待分析"
+const wallOut = path.join(sandbox, 'wall-out')
+const withSidecar = path.join(wallOut, '2026.11.21 - 23.24.02.04')
+const withoutSidecar = path.join(wallOut, '2025.09.14 - 10.48.16.04')
+fs.mkdirSync(withSidecar, { recursive: true })
+fs.mkdirSync(withoutSidecar, { recursive: true })
+// 空 .mp4 足以让 library 收进列表（ffprobe 失败只会让时长/分辨率留空，不丢条目）
+fs.writeFileSync(path.join(withSidecar, 'highlight_reel.mp4'), Buffer.alloc(0))
+fs.writeFileSync(path.join(withSidecar, 'poster.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xd9]))
+fs.writeFileSync(path.join(withSidecar, 'kills.json'), JSON.stringify({
+  version: 1,
+  localId: '乐邦詹士',
+  pre: 3.5,
+  post: 1.5,
+  tier: 'ace',
+  maxEngagement: 5,
+  reel: { file: 'highlight_reel.mp4', duration: 25.5, sizeMb: 52.4, width: 2560, height: 1440, fps: 60 },
+  kills: [
+    { t: 7, timeInReel: 3.5, victim: '贤者', segment: 1, text: '乐邦詹士贤者' },
+    { t: 9, timeInReel: 5.5, victim: '芮娜', segment: 1, text: '乐邦詹士芮娜' }
+  ],
+  segments: [{ index: 1, start: 3.5, end: 10.5, duration: 7, offsetInReel: 0, kills: 2, text: '乐邦詹士贤者' }]
+}))
+fs.writeFileSync(path.join(withoutSidecar, 'highlight_reel.mp4'), Buffer.alloc(0))
+
+res = await call('/autoreel/api/settings', { method: 'POST', body: { outputDir: wallOut } })
+assert.equal(res.status, 200)
+
+res = await call('/autoreel/api/library')
+assert.equal(res.status, 200)
+assert.equal(res.json.items.length, 2, '作品库应列出两个成片')
+const rich = res.json.items.find((i) => i.stem === '2026.11.21 - 23.24.02.04')
+assert.ok(rich, '带侧车的成片没进列表')
+assert.equal(rich.kills, 2)
+assert.equal(rich.segments, 1)
+assert.equal(rich.tierLabel, 'ACE · 5K+')
+assert.equal(rich.duration, 25.5)
+assert.deepEqual(rich.victims, ['贤者', '芮娜'])
+assert.equal(rich.killEvents[0].timeInReel, 3.5)
+assert.ok(rich.mediaUrl.includes('/autoreel/media/'), 'mediaUrl 不对')
+assert.ok(String(rich.posterUrl).endsWith('poster.jpg'), 'posterUrl 不对')
+const bare = res.json.items.find((i) => i.stem === '2025.09.14 - 10.48.16.04')
+assert.equal(bare.kills, null, '没有侧车的成片不该编杀数')
+assert.equal(res.json.summary.kills, 2)
+assert.equal(res.json.summary.unanalyzed, 1)
+assert.equal(res.json.hasPartialData, true)
+console.log('[PASS] /api/library 带侧车数据、封面 URL 与汇总；无侧车的标为待分析')
+
+// 9b. media 路由只放行视频与图片（它是 prefix 路由，url 要带完整路径）
+res = await call('/autoreel/media', { url: '/autoreel/media/' + encodeURIComponent('2026.11.21 - 23.24.02.04') + '/secret.txt' })
+assert.equal(res.status, 403)
+console.log('[PASS] media 路由拒绝非媒体后缀')
 
 for (const dispose of disposers) dispose()
 fs.rmSync(sandbox, { recursive: true, force: true })

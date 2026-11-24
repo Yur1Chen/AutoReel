@@ -4,7 +4,9 @@
  *
  * 一步从 NVIDIA 即时回放剪出击杀集锦：抽帧 → OCR → 重建击杀事件 → 切片 → 拼接。
  *
- * 输出只保留成片：默认写到 out/<素材名>/highlight_reel.mp4。
+ * 输出只保留成片：默认写到 out/<素材名>/highlight_reel.mp4，并在旁边留两份侧车文件——
+ * kills.json（每杀的时间/受害者/段号、tier、本机 ID）与 poster.jpg（封面，取自场景切换帧）。
+ * 作品库/海报墙只读这两份，不必重新分析成片。
  * 中间产物（抽帧、OCR 结果、切片）默认放在系统临时目录，跑完自动删除；
  * 需要复用或排查时加 --keep-work，并把 --work 指到一个想保留的目录。
  *
@@ -232,6 +234,35 @@ async function probeHwaccel (kind, file) {
   } catch {
     return false
   }
+}
+
+// 封面取哪一帧：优先「场景切换最剧烈」的那一刻（开火/击杀就是一次大跳变）。
+// 只用 ffmpeg 的 scene 检测，不额外装依赖；找不到明显切换就退回 45% 处。
+async function pickPosterTime (file, duration) {
+  const fallback = Math.max(0.3, Math.min(3.4, duration * 0.45))
+  try {
+    const { stderr } = await runProcess(opts.ffmpeg, [
+      '-v', 'info', '-an', '-i', file,
+      '-vf', "select='gt(scene,0.28)',metadata=print",
+      '-f', 'null', '-'
+    ])
+    const hits = []
+    let pending = null
+    for (const line of stderr.split(/\r?\n/)) {
+      const t = /pts_time:([\d.]+)/.exec(line)
+      if (t) { pending = Number(t[1]); continue }
+      const s = /lavfi\.scene_score=([\d.]+)/.exec(line)
+      if (s && pending !== null) hits.push({ t: pending, score: Number(s[1]) })
+    }
+    const lo = duration * 0.12
+    const hi = duration * 0.88
+    const candidates = hits.filter(h => h.t >= lo && h.t <= hi)
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => b.score - a.score)
+      return Math.min(candidates[0].t + 0.12, Math.max(0.3, duration - 0.15))
+    }
+  } catch {}
+  return fallback
 }
 
 async function main () {
@@ -681,8 +712,48 @@ async function main () {
   await runProcess(opts.ffmpeg, ['-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', listFile, '-c', 'copy', reel])
   note(`   切片 + 拼接耗时 ${((Date.now() - swCut) / 1000).toFixed(1)}s${opts.fastCopy ? '（-c copy 无损直剪）' : ''}`)
 
-  // ── kills.json（文档 §7.1 的中间接口）────────────────────────
+  // ── 侧车元数据：kills.json（成片旁边那份，海报墙/作品库靠它取数）──────
+  // 每杀都要有「在成片里的第几秒」和「受害者」，作品库才能画击杀打点、
+  // 按单场交战击杀数标 ACE/4K —— 这些都只能在剪辑时算，事后无法从 mp4 反推。
+  const segOffset = [] // 每段在成片里的起始偏移（段间不重叠，直接累加）
+  let acc = 0
+  for (const sg of segs) {
+    segOffset.push(acc)
+    acc += Math.max(0, sg.end - sg.start)
+  }
+  const kills = events.map(e => {
+    let segIndex = -1
+    for (let i = 0; i < segs.length; i++) {
+      if (e.t >= segs[i].start - 1e-6 && e.t <= segs[i].end + 1e-6) { segIndex = i; break }
+    }
+    const inSeg = segIndex >= 0 ? psRound(e.t - segs[segIndex].start, 2) : null
+    return {
+      t: e.t,
+      timeInReel: segIndex >= 0 ? psRound(segOffset[segIndex] + (e.t - segs[segIndex].start), 2) : null,
+      victim: localId && e.text.startsWith(localId) ? e.text.slice(localId.length) : e.text,
+      text: e.text,
+      slot: e.slot,
+      score: e.score,
+      segment: segIndex >= 0 ? segIndex + 1 : null,
+      timeInSegment: inSeg
+    }
+  })
+  const segList = segs.map((sg, i) => ({
+    index: i + 1,
+    start: psRound(sg.start, 2),
+    end: psRound(sg.end, 2),
+    duration: psRound(sg.end - sg.start, 2),
+    offsetInReel: psRound(segOffset[i], 2),
+    kills: kills.filter(k => k.segment === i + 1).length,
+    text: sg.text
+  }))
+  const maxEngagement = segList.reduce((m, s) => Math.max(m, s.kills), 0)
+  const Tiers = { 5: 'ace', 4: '4k', 3: '3k', 2: '2k' }
+  const tier = Tiers[maxEngagement] ?? null
+
   const meta = {
+    version: 1,
+    generatedAt: new Date().toISOString(),
     source: path.basename(source),
     profile: roiProfile,
     width: media.width,
@@ -691,14 +762,19 @@ async function main () {
     scan_fps: opts.scanFps,
     pre: PRE,
     post: POST,
+    localId,
     roi: { x: slotX, w: slotW, h: slotH, slots },
-    kills: events.map(e => ({ t: e.t, text: e.text, slot: e.slot, score: e.score }))
+    // tier 按「单场交战击杀数」算：一段就是一个交战，ACE 只认一段里 5 杀以上
+    tier,
+    maxEngagement,
+    kills,
+    segments: segList
   }
   await fs.writeFile(path.join(workDir, 'kills.json'), JSON.stringify(meta, null, 2), 'utf8')
 
   if (!(await exists(reel))) throw new Error('拼接失败')
 
-  // ── 只把成片交出去：out/<素材名>/highlight_reel.mp4 ───────────────
+  // ── 交出去的东西：out/<素材名>/ 里一个成片 + 一份侧车数据 + 一张封面 ──
   const { stdout: durOut } = await runProcess(opts.ffprobe, [
     '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', reel
   ])
@@ -707,6 +783,30 @@ async function main () {
   const final = path.join(outDir, 'highlight_reel.mp4')
   await fs.copyFile(reel, final)
   const sizeMb = psRound((await fs.stat(final)).size / (1024 * 1024), 1)
+
+  // 侧车文件放成片旁边，让每个素材目录自解释（作品库只读这几样）
+  meta.reel = {
+    file: 'highlight_reel.mp4',
+    duration: durSec,
+    sizeMb,
+    width: media.width,
+    height: media.height,
+    fps: media.fps
+  }
+  await fs.writeFile(path.join(outDir, 'kills.json'), JSON.stringify(meta, null, 2), 'utf8')
+
+  // 封面：取成片里「场景切换最剧烈」的那一帧（开火/击杀通常就是一次大跳变），
+  // 失败就退回 45% 处。作品库直接用它，不用每次开墙都跑 ffmpeg。
+  const posterFile = path.join(outDir, 'poster.jpg')
+  try {
+    const posterAt = await pickPosterTime(final, durSec)
+    await runProcess(opts.ffmpeg, [
+      '-y', '-v', 'error', '-ss', String(posterAt), '-i', final,
+      '-frames:v', '1', '-vf', 'scale=960:-2', '-q:v', '5', posterFile
+    ])
+  } catch {
+    note('   !! 封面生成失败（不影响成片）')
+  }
 
   emit('segments', {
     count: segs.length,
@@ -723,6 +823,8 @@ async function main () {
     localId,
     kills: events.length,
     segments: segs.length,
+    tier,
+    maxEngagement,
     sizeMb,
     elapsed: elapsed()
   })
