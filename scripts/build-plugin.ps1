@@ -29,7 +29,7 @@ $dist = Join-Path $repo 'dist'
 $stage = Join-Path $dist 'stage'
 $pkg = Join-Path $stage 'package'
 
-$version = '0.2.0'
+$version = '0.2.1'
 
 function Copy-Tree([string]$From, [string]$To) {
     New-Item -ItemType Directory -Force -Path $To | Out-Null

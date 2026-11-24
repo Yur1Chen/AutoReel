@@ -20,7 +20,7 @@ import { buildLibrary, summarize } from './lib/library.js'
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO = path.resolve(HERE, '..')
 const REEL_NAME = 'highlight_reel.mp4'
-const VERSION = '0.2.0'
+const VERSION = '0.2.1'
 // webServer 的 prefix 匹配是 `pathname === prefix || startsWith(prefix + '/')`，
 // 所以注册值不能带尾斜杠；拼 URL 时才加。
 const MEDIA_ROUTE = '/autoreel/media'
