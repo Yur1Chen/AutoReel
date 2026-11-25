@@ -21,8 +21,9 @@ const MIME = {
 function baseHeaders (extra = {}) {
   return {
     'Cache-Control': 'no-store',
-    // 桌面版可能以 file:// 载入页面，此时页面 origin 是 null；原型阶段直接放开只读接口。
-    'Access-Control-Allow-Origin': '*',
+    // 不在这里放 Access-Control-Allow-Origin：**同源**的卡片/面板不需要它，而放开 `*`
+    // 会让任意网页跨站读取 /autoreel/*（素材名、本机 ID、绝对路径）。需要跨源时由
+    // index.js 的 allowRequest() 校验 Origin 后用 res.setHeader 精确回填。
     ...extra
   }
 }

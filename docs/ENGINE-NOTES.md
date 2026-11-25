@@ -111,7 +111,7 @@
 
 | 层 | 内容 | 结果 |
 |---|---|---|
-| 合成用例 | `test-events.mjs` 移植 `test-events.ps1` 全部用例，另加 `psRound` / ROI 取整与逐行金框用例 | 64 项全过，结果与 PS 版逐项一致 |
+| 合成用例 | `test-events.mjs` 移植 `test-events.ps1` 全部用例，另加 `psRound` / ROI 取整与逐行金框用例 | 67 项全过（PS 版 55 项），结果与 PS 版逐项一致 |
 | 像素采样 | `test-marker.mjs`：同一批 206 张裁剪图，System.Drawing vs `kfocr --marker` | 最大差 **0.000000** 个百分点，阈值分类 0 处不一致 |
 | 金样（真素材） | `test-parity.mjs`：PS 跑一遍留现场，JS `--reuse` 复用同一份抽帧与 OCR | 6 条素材的 localId / kills / segments 逐条一致，成片 **SHA256 完全相同** |
 

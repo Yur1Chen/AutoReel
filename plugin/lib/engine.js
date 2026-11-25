@@ -99,21 +99,26 @@ export function runPipeline (options, handlers) {
     env: childEnv(engine, options, command)
   })
 
+  const emitStdoutLine = (raw) => {
+    // 首行可能带 BOM（非标准 shell / 重定向），不剥掉的话第一条 HC 事件会被当日志行吞掉
+    const line = raw.replace(/^\uFEFF/, '').replace(/\r$/, '')
+    if (!line) return
+    if (!line.startsWith('HC ')) { handlers.onLog(line); return }
+    try {
+      handlers.onEvent(JSON.parse(line.slice(3)))
+    } catch (error) {
+      handlers.onLog(`[plugin] 无法解析事件行: ${line}`)
+    }
+  }
+
   let stdoutBuf = ''
   child.stdout.setEncoding('utf8')
   child.stdout.on('data', (chunk) => {
     stdoutBuf += chunk
     let nl
     while ((nl = stdoutBuf.indexOf('\n')) >= 0) {
-      const line = stdoutBuf.slice(0, nl).replace(/\r$/, '')
+      emitStdoutLine(stdoutBuf.slice(0, nl))
       stdoutBuf = stdoutBuf.slice(nl + 1)
-      if (!line) continue
-      if (!line.startsWith('HC ')) { handlers.onLog(line); continue }
-      try {
-        handlers.onEvent(JSON.parse(line.slice(3)))
-      } catch (error) {
-        handlers.onLog(`[plugin] 无法解析事件行: ${line}`)
-      }
     }
   })
 
@@ -132,6 +137,7 @@ export function runPipeline (options, handlers) {
   const done = new Promise((resolve) => {
     child.on('error', (error) => resolve({ code: -1, error: error.message }))
     child.on('close', (code) => {
+      if (stdoutBuf.trim()) emitStdoutLine(stdoutBuf)
       if (stderrBuf.trim()) handlers.onLog(stderrBuf.trim())
       resolve({ code, error: undefined })
     })

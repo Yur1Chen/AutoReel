@@ -11,6 +11,9 @@ AutoReel 是一个 DSH 插件（bundle `@local/auto-reel`），在本机做三�
 ## 本地 HTTP 路由
 
 - 路由注册在 DSH 自己的 Web 服务上（默认只听回环地址）；
+- **只服务本机页面**：带 `Origin` 的请求必须与本服务同源、`Host` 必须是回环地址（防 DNS rebinding）；
+  会改状态的方法要求 `Content-Type: application/json`，跨站页面即使能发请求也会被 403/415 挡掉；
+  只有通过校验才回填 `Access-Control-Allow-Origin`，不对 `*` 放开；
 - 只读媒体路由（`/autoreel/media/...`）支持 `Range`，并把请求路径限制在配置的输出目录内，
   越界返回 403；
 - **不做额外的用户鉴权**：任何能访问该 Web 服务的本机进程都能调用 `/autoreel/api/cut`

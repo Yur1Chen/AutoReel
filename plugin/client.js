@@ -196,8 +196,14 @@ window.__ModuleLoader__.load({
       const [fetchError, setFetchError] = useState(null)
       const [revealState, setRevealState] = useState(null)
 
-      // 工具超时返回时 block 已完成但任务还在跑：有 job id 就以 run 状态为准，别急着显示完成
-      const status = run && run.status ? run.status : (jobId ? 'running' : (done ? 'completed' : 'running'))
+      // 工具超时返回时 block 已完成但任务还在跑：有 job id 就以 run 状态为准，别急着显示完成。
+      // 插件重启后 run 记录会 404（missing）——此时若还按 jobId 判 running，卡片会永远停在
+      // 「正在剪辑…」，连下面按 output 路径拼的 mediaUrl 兜底都走不到。
+      const status = run && run.status
+        ? run.status
+        : (missing
+            ? (done && !(block && block.isError === true) ? 'completed' : 'failed')
+            : (jobId ? 'running' : (done ? 'completed' : 'running')))
       const failed = status === 'failed' || status === 'killed' || (done && block && block.isError === true)
       const completed = status === 'completed'
       const shouldPoll = !missing && (jobId
@@ -221,7 +227,7 @@ window.__ModuleLoader__.load({
               setFetchError(`接口返回 ${response.status}`)
             } else if (data && data.id) {
               const sameJob = jobId ? data.id === jobId : true
-              const sameSource = !jobId || !askedSource ? true : !data.source || basename(data.source) === basename(askedSource)
+              const sameSource = jobId || !askedSource ? true : !data.source || basename(data.source) === basename(askedSource)
               if (sameJob && sameSource) {
                 setRun(data)
                 setFetchError(null)
@@ -398,6 +404,7 @@ window.__ModuleLoader__.load({
           kills.length > MAX_KILLS ? h('li', { key: 'more', style: { ...styles.muted, gridColumn: '1 / -1' } }, `… 另有 ${kills.length - MAX_KILLS} 条`) : null
         ),
         failed && run && run.error && h('div', { style: styles.error }, run.error),
+        failed && !run && missing && h('div', { style: styles.error }, '任务记录已丢失（插件可能重启过），看不到进度了；可以重新剪一条，或按下面的路径去 out 目录找成片'),
         fetchError && !failed && !mediaUrl && h('div', { style: styles.muted }, `界面取进度失败：${fetchError}`)
       )
     }
@@ -457,10 +464,14 @@ window.__ModuleLoader__.load({
         'clip.killMoment': '击杀瞬间',
         'clip.pre': '击杀前（秒）',
         'clip.post': '击杀后（秒）',
-        'clip.range': '0.5s - 10.0s',
+        'clip.range': '0s - 10.0s',
         'clip.inPoint': '入点（击杀前）',
         'clip.outPoint': '出点（击杀后）',
         'clip.total': '单次高光总时长',
+        'clip.speed': '剪辑速度',
+        'speed.standard': '标准（逐帧精确）',
+        'speed.fast': '极速（直剪 ~6s）',
+        'speed.fastHint': '无损直剪 + 关键帧抽帧，几乎不吃 CPU/GPU；体积约 2×，首尾 ≤0.5s 对齐误差',
         'action.cut': '剪这条回放',
         'action.cutting': '正在剪辑…',
         'action.save': '保存设置',
@@ -478,8 +489,8 @@ window.__ModuleLoader__.load({
         'progress.failed': '剪辑失败',
         'state.opened': '已打开目录',
         'footer.hint': '保存后，聊天里调用 auto_reel 也会用这些值，立即生效。',
-        'error.pre': '击杀前秒数需要 0.5–10',
-        'error.post': '击杀后秒数需要 0.5–10',
+        'error.pre': '击杀前秒数需要 0–10',
+        'error.post': '击杀后秒数需要 0–10',
         'error.staleSource': '当前选择的回放不在这个目录里，请重新选择',
         'error.settings': '读取设置失败',
         'error.noReel': '还没有成片',
@@ -564,10 +575,14 @@ window.__ModuleLoader__.load({
         'clip.killMoment': 'Kill moment',
         'clip.pre': 'Seconds before',
         'clip.post': 'Seconds after',
-        'clip.range': '0.5s - 10.0s',
+        'clip.range': '0s - 10.0s',
         'clip.inPoint': 'In point (before)',
         'clip.outPoint': 'Out point (after)',
         'clip.total': 'Clip length',
+        'clip.speed': 'Clipping speed',
+        'speed.standard': 'Standard (accurate)',
+        'speed.fast': 'Fast (copy ~6s)',
+        'speed.fastHint': 'Lossless stream copy + keyframe scan, minimal CPU/GPU load; ~2x size, <=0.5s keyframe alignment',
         'action.cut': 'Cut this replay',
         'action.cutting': 'Cutting…',
         'action.save': 'Save settings',
@@ -585,8 +600,8 @@ window.__ModuleLoader__.load({
         'progress.failed': 'Clip failed',
         'state.opened': 'Folder opened',
         'footer.hint': 'Saved values are also used by auto_reel from chat, and apply immediately.',
-        'error.pre': 'Seconds before must be 0.5–10',
-        'error.post': 'Seconds after must be 0.5–10',
+        'error.pre': 'Seconds before must be 0–10',
+        'error.post': 'Seconds after must be 0–10',
         'error.staleSource': 'The selected replay is not in this folder — pick one again',
         'error.settings': 'Could not load settings',
         'error.noReel': 'No reel yet',
@@ -1168,10 +1183,8 @@ window.__ModuleLoader__.load({
       { key: '5k', label: 'wall.filter.five', test: (i) => (i.kills ?? 0) >= 5 },
       { key: '4k', label: 'wall.filter.four', test: (i) => i.kills === 4 },
       { key: '3k', label: 'wall.filter.three', test: (i) => typeof i.kills === 'number' && i.kills <= 3 },
-      { key: 'fav', label: 'wall.filter.fav', test: (i) => WALL_FAV_SET.has(i.id) }
+      { key: 'fav', label: 'wall.filter.fav', test: (i, favSet) => favSet.has(i.id) }
     ]
-    // 收藏筛选要读得到当前组件状态，用一个模块级引用（每次渲染前更新）
-    let WALL_FAV_SET = new Set()
 
     function AutoReelWall ({ t }) {
       const [data, setData] = useState(null)
@@ -1184,7 +1197,6 @@ window.__ModuleLoader__.load({
       const [view, setView] = useState('poster')
       const [activeId, setActiveId] = useState(null)
       const [favs, setFavs] = useState(wallLoadFavs)
-      WALL_FAV_SET = favs
 
       useEffect(() => {
         let alive = true
@@ -1212,7 +1224,7 @@ window.__ModuleLoader__.load({
         const rule = WALL_FILTERS.find((f) => f.key === filter) || WALL_FILTERS[0]
         const q = query.trim().toLowerCase()
         const list = items
-          .filter((i) => rule.test(i))
+          .filter((i) => rule.test(i, favs))
           .filter((i) => !q || `${i.stem} ${i.variant} ${i.localId || ''} ${(i.victims || []).join(' ')}`.toLowerCase().includes(q))
         const cmp = sort === 'long'
           ? (a, b) => (b.duration || 0) - (a.duration || 0)
@@ -1220,7 +1232,7 @@ window.__ModuleLoader__.load({
             ? (a, b) => (b.kills ?? -1) - (a.kills ?? -1)
             : (a, b) => b.mtime - a.mtime
         return list.sort(cmp)
-      }, [items, filter, query, sort])
+      }, [items, filter, query, sort, favs])
 
       const toggleFav = useCallback((id) => {
         setFavs((prev) => {
@@ -1232,11 +1244,13 @@ window.__ModuleLoader__.load({
         })
       }, [])
 
-      const reveal = useCallback((item) => {
+      const reveal = useCallback(async (item) => {
+        const dir = item && item.path ? dirnameOf(item.path) : ''
+        if (dir && await openInFileManager(dir)) return
         fetch(`${API}/reveal`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ stem: item.stem })
+          body: JSON.stringify({ stem: item.stem, file: item.file || '' })
         }).catch(() => {})
       }, [])
 
@@ -1434,7 +1448,7 @@ window.__ModuleLoader__.load({
       const [theme, setTheme] = useState(() => {
         try { return localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light' } catch { return 'light' }
       })
-      const [draft, setDraft] = useState({ replaysDir: '', sourcePath: '', outputDir: '', pre: '3.5', post: '1.5' })
+      const [draft, setDraft] = useState({ replaysDir: '', sourcePath: '', outputDir: '', pre: '3.5', post: '1.5', speedMode: 'standard' })
       const [saved, setSaved] = useState(null)
       const [loaded, setLoaded] = useState(false)
       const [loadError, setLoadError] = useState(null)
@@ -1483,7 +1497,8 @@ window.__ModuleLoader__.load({
               sourcePath: s.sourcePath || '',
               outputDir: s.outputDir || '',
               pre: String(s.pre ?? 3.5),
-              post: String(s.post ?? 1.5)
+              post: String(s.post ?? 1.5),
+              speedMode: s.speedMode === 'fast' ? 'fast' : 'standard'
             }
             setDraft(next)
             setSaved(next)
@@ -1580,6 +1595,7 @@ window.__ModuleLoader__.load({
             }
             if (!response.ok) {
               setCutError(`接口返回 ${response.status}`)
+              if (alive) timer = setTimeout(tick, 1200)
               return
             }
             if (data && data.id) {
@@ -1703,7 +1719,9 @@ window.__ModuleLoader__.load({
       // 空字符串不能当成 0（Number('') === 0），否则清空输入框会被当成合法值
       const pre = toNumber(draft.pre)
       const post = toNumber(draft.post)
-      const timingOk = Number.isFinite(pre) && Number.isFinite(post) && pre >= 0.5 && post >= 0.5 && pre <= 10 && post <= 10
+      // 与服务端 validateSettings 的区间保持一致（0–10）：配置里写 pre: 0 是合法值，
+      // 面板却要求 ≥0.5 的话，这类配置进来就再也点不了「剪这条回放」。
+      const timingOk = Number.isFinite(pre) && Number.isFinite(post) && pre >= 0 && post >= 0 && pre <= 10 && post <= 10
       const total = timingOk && pre + post > 0 ? pre + post : 0
       const merge = timingOk ? (pre + post).toFixed(1) : '—'
       const prePct = total > 0 ? clamp((pre / total) * 100, 15, 85) : 50
@@ -1714,7 +1732,8 @@ window.__ModuleLoader__.load({
         draft.sourcePath !== saved.sourcePath ||
         draft.outputDir !== saved.outputDir ||
         !sameNumber(draft.pre, saved.pre) ||
-        !sameNumber(draft.post, saved.post)
+        !sameNumber(draft.post, saved.post) ||
+        draft.speedMode !== saved.speedMode
       ))
 
       let pill = { kind: 'ok', text: t('status.synced') }
@@ -1726,8 +1745,8 @@ window.__ModuleLoader__.load({
       else if (dirty) pill = { kind: 'warn', text: t('status.dirty') }
 
       const save = async () => {
-        if (!Number.isFinite(pre) || pre < 0.5 || pre > 10) { setSaveState({ kind: 'error', text: t('error.pre') }); return }
-        if (!Number.isFinite(post) || post < 0.5 || post > 10) { setSaveState({ kind: 'error', text: t('error.post') }); return }
+        if (!Number.isFinite(pre) || pre < 0 || pre > 10) { setSaveState({ kind: 'error', text: t('error.pre') }); return }
+        if (!Number.isFinite(post) || post < 0 || post > 10) { setSaveState({ kind: 'error', text: t('error.post') }); return }
         const submitted = { ...draft }
         setSaveState({ kind: 'saving', text: t('status.saving') })
         try {
@@ -1739,7 +1758,8 @@ window.__ModuleLoader__.load({
               sourcePath: submitted.sourcePath,
               outputDir: submitted.outputDir,
               pre,
-              post
+              post,
+              speedMode: submitted.speedMode
             })
           })
           const data = await response.json().catch(() => null)
@@ -1753,7 +1773,8 @@ window.__ModuleLoader__.load({
             sourcePath: s.sourcePath || '',
             outputDir: s.outputDir || '',
             pre: String(s.pre ?? pre),
-            post: String(s.post ?? post)
+            post: String(s.post ?? post),
+            speedMode: s.speedMode === 'fast' ? 'fast' : 'standard'
           }
           setSaved(next)
           // 保存期间用户又改了输入：保留用户当前值，别用回包把它盖掉
@@ -1762,7 +1783,8 @@ window.__ModuleLoader__.load({
             prev.sourcePath === submitted.sourcePath &&
             prev.outputDir === submitted.outputDir &&
             sameNumber(prev.pre, submitted.pre) &&
-            sameNumber(prev.post, submitted.post)
+            sameNumber(prev.post, submitted.post) &&
+            prev.speedMode === submitted.speedMode
           ) ? next : prev)
           setSaveState({ kind: 'saved', text: t('status.saved') })
         } catch (error) {
@@ -1772,8 +1794,8 @@ window.__ModuleLoader__.load({
 
       const cut = async () => {
         if (starting || (run && run.status === 'running')) return
-        if (!Number.isFinite(pre) || pre < 0.5 || pre > 10) { setCutError(t('error.pre')); return }
-        if (!Number.isFinite(post) || post < 0.5 || post > 10) { setCutError(t('error.post')); return }
+        if (!Number.isFinite(pre) || pre < 0 || pre > 10) { setCutError(t('error.pre')); return }
+        if (!Number.isFinite(post) || post < 0 || post > 10) { setCutError(t('error.post')); return }
         // 改过回放目录后，旧目录里的选择不能拿来剪（避免误剪/覆盖旧成片）
         if (draft.sourcePath && saved && draft.replaysDir !== saved.replaysDir) {
           const norm = (value) => String(value || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
@@ -1786,7 +1808,7 @@ window.__ModuleLoader__.load({
           const response = await fetch(`${API}/cut`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ source: draft.sourcePath, replaysDir: draft.replaysDir, pre, post, outputDir: draft.outputDir })
+            body: JSON.stringify({ source: draft.sourcePath, replaysDir: draft.replaysDir, pre, post, outputDir: draft.outputDir, speedMode: draft.speedMode })
           })
           const data = await response.json().catch(() => null)
           if (!response.ok || !data || !data.ok) {
@@ -2217,7 +2239,22 @@ window.__ModuleLoader__.load({
             h('span', null, t('clip.outPoint'), h('i', { className: 'ar-dot-coral' }))
           )
         ),
-        h('div', { className: 'ar-grid2' }, param('pre'), param('post'))
+        h('div', { className: 'ar-grid2' }, param('pre'), param('post')),
+        h('div', { className: 'ar-field', style: { marginTop: 10 } },
+          h('div', { className: 'ar-label-row' },
+            h('span', { className: 'ar-label' }, t('clip.speed')),
+            h('div', { className: 'ar-presets', role: 'group', 'aria-label': t('clip.speed') },
+              ['standard', 'fast'].map((mode) => h('button', {
+                key: mode,
+                type: 'button',
+                className: `ar-preset${draft.speedMode === mode ? ' is-active' : ''}`,
+                'aria-pressed': draft.speedMode === mode ? 'true' : 'false',
+                onClick: () => set('speedMode', mode)
+              }, t(`speed.${mode}`)))
+            )
+          ),
+          draft.speedMode === 'fast' && h('div', { className: 'ar-hint' }, t('speed.fastHint'))
+        )
       )
 
       const progressTitle = busy ? t('progress.working') : done ? t('progress.done') : status === 'killed' ? t('progress.canceled') : status === 'failed' ? t('progress.failed') : t('progress.working')

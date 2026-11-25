@@ -241,6 +241,9 @@ if ($Reuse -and (Test-Path -LiteralPath $rowsFile)) {
         $p = $tsvLine -split "`t"
         if ($p.Count -lt 7) { return }
         $m = $frameMeta[$path]
+        # 路径对不上时直接丢掉：以前不判空会造出 t=0/slot=$null 的伪行
+        # （[math]::Round($null) 在 PowerShell 里是 0），污染事件重建
+        if (-not $m) { return }
         $script:rows.Add([pscustomobject]@{
             t = [math]::Round($m.t, 2); slot = $m.slot; text = $p[6]; score = [double]$p[5]; path = $path
         })
@@ -263,9 +266,13 @@ if ($Reuse -and (Test-Path -LiteralPath $rowsFile)) {
             $from = $c * $ChunkSize
             $to   = [math]::Min($paths.Count - 1, $from + $ChunkSize - 1)
             $listFile = Join-Path $Work "ocr_list_$c.txt"
-            Set-Content -LiteralPath $listFile -Value $paths[$from..$to] -Encoding utf8
+            $chunkPaths = @($paths[$from..$to])
+            Set-Content -LiteralPath $listFile -Value $chunkPaths -Encoding utf8
             foreach ($line in (& $OcrExe --quiet --models $Models --list $listFile 2>$null)) {
                 if ($line.StartsWith("F`t")) { $cur = $line.Substring(2); continue }
+                # kfocr 只在批处理（>1 张）时输出 F 分组行；分块正好剩 1 张时行没有归属，
+                # 以前会被整块丢掉，这里用本块的唯一路径兜底。
+                if (-not $cur -and $chunkPaths.Count -eq 1) { $cur = $chunkPaths[0] }
                 if (-not $cur) { continue }
                 & $addRow $cur $line
             }
@@ -345,6 +352,10 @@ Write-Event 'kills' @{
 Write-Note "[4/4] 切片 + 拼接 ..."
 # 分段规则见 scripts/lib/events.ps1：合并近距离击杀，并保证段与段之间不重叠
 $segs = @(New-HighlightSegments -Events $events -Pre $PRE -Post $POST -MergeGap $MERGE -MaxDuration $MAXSEG)
+if ($segs.Count -eq 0) {
+    if ($events.Count -eq 0) { throw '未检测到本机玩家击杀，无法生成集锦' }
+    throw "检测到 $($events.Count) 次击杀，但都落在开头 $($PRE + 1)s 内（前摇不足），没有可剪辑的片段"
+}
 
 $listFile = Join-Path $Work 'list.txt'
 Remove-Item -LiteralPath $listFile -ErrorAction SilentlyContinue
@@ -357,39 +368,96 @@ foreach ($sg in $segs) {
     Write-Note ("   #{0}  {1,7:N2}s +{2,5:N2}s  {3}" -f $i, $sg.start, $dur, $sg.text)
     & $ff -y -v error -ss $sg.start -i $Source -t $dur `
         -c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p `
-        -c:a aac -b:a 192k -movflags +faststart $clipPath
+        -c:a aac -b:a 192k $clipPath
     if (-not (Test-Path -LiteralPath $clipPath)) { Write-Note "   !! 切片失败 $clipPath"; continue }
-    "file '$($clipPath -replace '\\', '/')'" | Add-Content $listFile
+    "file '$((($clipPath -replace '\\', '/') -replace "'", "'\''"))'" | Add-Content $listFile
     $pct = if ($segs.Count -gt 0) { 70 + 25.0 * $i / $segs.Count } else { 95 }
     Write-Event 'progress' @{ pct = [math]::Round($pct, 1); text = "切片 $i/$($segs.Count)" }
 }
 
 $reel = Join-Path $Work 'highlight_reel.mp4'
-& $ff -y -v error -f concat -safe 0 -i $listFile -c copy $reel
+# 容器参数必须与 JS 引擎（highlight.mjs 拼接那一步）一致：切片是中间产物不加 faststart，
+# 只在成片上加。两边位置一致，成片才可能逐字节相同（test-parity 的 SHA256 断言）。
+& $ff -y -v error -f concat -safe 0 -i $listFile -c copy -movflags +faststart $reel
 Write-Note ("   切片 + 拼接耗时 {0:N1}s" -f $swCut.Elapsed.TotalSeconds)
 
-# ── kills.json（文档 §7.1 的中间接口）──────────────────────────
+# ── 侧车 kills.json：作品库/海报墙要的「成片内第几秒、受害者、段号、tier」──
+# 与 JS 引擎（highlight.mjs 的 meta 结构）保持同一份字段，两个引擎产出的作品库数据才一致。
+if (-not (Test-Path -LiteralPath $reel)) { throw '拼接失败' }
+
+$segOffset = @()
+$acc = 0.0
+foreach ($sg in $segs) { $segOffset += $acc; $acc += [math]::Max(0.0, $sg.end - $sg.start) }
+
+$killList = @()
+foreach ($e in $events) {
+    $segIndex = -1
+    for ($k = 0; $k -lt $segs.Count; $k++) {
+        if ($e.t -ge ($segs[$k].start - 1e-6) -and $e.t -le ($segs[$k].end + 1e-6)) { $segIndex = $k; break }
+    }
+    $victim = if ($LocalId -and $e.text.StartsWith([string]$LocalId, [StringComparison]::Ordinal)) {
+        $e.text.Substring(([string]$LocalId).Length)
+    } else { $e.text }
+    $killList += [ordered]@{
+        t = $e.t
+        timeInReel = if ($segIndex -ge 0) { [math]::Round($segOffset[$segIndex] + ($e.t - $segs[$segIndex].start), 2) } else { $null }
+        victim = $victim
+        text = $e.text
+        slot = $e.slot
+        score = $e.score
+        segment = if ($segIndex -ge 0) { $segIndex + 1 } else { $null }
+        timeInSegment = if ($segIndex -ge 0) { [math]::Round($e.t - $segs[$segIndex].start, 2) } else { $null }
+    }
+}
+
+$segList = @()
+$maxEngagement = 0
+for ($k = 0; $k -lt $segs.Count; $k++) {
+    $segKills = @($killList | Where-Object { $_.segment -eq ($k + 1) }).Count
+    if ($segKills -gt $maxEngagement) { $maxEngagement = $segKills }
+    $segList += [ordered]@{
+        index = $k + 1
+        start = [math]::Round($segs[$k].start, 2)
+        end = [math]::Round($segs[$k].end, 2)
+        duration = [math]::Round($segs[$k].end - $segs[$k].start, 2)
+        offsetInReel = [math]::Round($segOffset[$k], 2)
+        kills = $segKills
+        text = $segs[$k].text
+    }
+}
+$tier = if ($maxEngagement -ge 5) { 'ace' } elseif ($maxEngagement -eq 4) { '4k' } elseif ($maxEngagement -eq 3) { '3k' } elseif ($maxEngagement -eq 2) { '2k' } else { $null }
+
 $meta = [ordered]@{
+    version = 1
+    generatedAt = (Get-Date).ToUniversalTime().ToString('o')
     source = (Split-Path -Leaf $Source)
     profile = $roiProfile
     width = $srcW; height = $srcH; fps = $srcFps; scan_fps = $ScanFps
     pre = $PRE; post = $POST
+    localId = $LocalId
     roi = @{ x = $slotX; w = $slotW; h = $slotH; slots = $slots }
+    tier = $tier
+    maxEngagement = $maxEngagement
+    kills = $killList
+    segments = $segList
 }
-$meta.kills = @($events | ForEach-Object { [ordered]@{ t = $_.t; text = $_.text; slot = $_.slot; score = $_.score } })
 $killsJson = Join-Path $Work 'kills.json'
-$meta | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $killsJson -Encoding utf8
+$meta | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $killsJson -Encoding utf8
 
-if (-not (Test-Path -LiteralPath $reel)) { throw '拼接失败' }
-
-# ── 只把成片交出去：out/<素材名>/highlight_reel.mp4 ─────────────────
+# ── 只把成片交出去：out/<素材名>/highlight_reel.mp4（先写 .tmp 再 rename，别拿半截覆盖旧成片）──
 $dur = (& ffprobe -v error -show_entries format=duration -of csv=p=0 $reel).Trim()
 $durSec = [math]::Round([double]$dur, 2)
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $final = Join-Path $Out 'highlight_reel.mp4'
-Copy-Item -LiteralPath $reel -Destination $final -Force
+$tmpFinal = "$final.tmp"
+Copy-Item -LiteralPath $reel -Destination $tmpFinal -Force
+Move-Item -LiteralPath $tmpFinal -Destination $final -Force
 $sizeMb = [math]::Round((Get-Item -LiteralPath $final).Length / 1MB, 1)
 $elapsed = [math]::Round($swTotal.Elapsed.TotalSeconds, 1)
+
+# 侧车放成片旁边，作品库只读这几样；少了它那一部会显示「待分析」
+$meta.reel = [ordered]@{ file = 'highlight_reel.mp4'; duration = $durSec; sizeMb = $sizeMb; width = $srcW; height = $srcH; fps = $srcFps }
+$meta | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $Out 'kills.json') -Encoding utf8
 
 Write-Event 'segments' @{
     count = $segs.Count

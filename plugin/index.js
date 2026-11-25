@@ -9,7 +9,7 @@
 import path from 'node:path'
 import { existsSync, readFileSync, writeFileSync, mkdirSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { execFileSync, spawn, execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { stat } from 'node:fs/promises'
 import os from 'node:os'
 import { runPipeline } from './lib/engine.js'
@@ -105,8 +105,11 @@ function resolveConfig (raw) {
     encoder: pick(c.encoder, 'libx264'),
     fastCopy: c.fastCopy === true,
     extract: pick(c.extract, 'full'),
+    speedMode: c.speedMode === 'fast' || c.fastCopy === true || c.extract === 'keyframe' ? 'fast' : 'standard',
     ocrJobs: Math.floor(positive(c.ocrJobs, 0)),
-    cutJobs: Math.floor(positive(c.cutJobs, 1))
+    cutJobs: Math.floor(positive(c.cutJobs, 1)),
+    // 页面以 file:// 载入时浏览器的 Origin 是 "null"，同源校验会 403；确认需要这种打开方式才开。
+    allowFileOrigin: c.allowFileOrigin === true
   }
 }
 
@@ -147,8 +150,9 @@ function sanitizeSettings (patch) {
   if (typeof patch.replaysDir === 'string') out.replaysDir = patch.replaysDir.trim()
   if (typeof patch.sourcePath === 'string') out.sourcePath = patch.sourcePath.trim()
   if (typeof patch.outputDir === 'string') out.outputDir = patch.outputDir.trim()
-  if (patch.pre !== undefined) out.pre = Number(patch.pre)
-  if (patch.post !== undefined) out.post = Number(patch.post)
+  if (patch.pre !== undefined) out.pre = String(patch.pre).trim() === '' ? NaN : Number(patch.pre)
+  if (patch.post !== undefined) out.post = String(patch.post).trim() === '' ? NaN : Number(patch.post)
+  if (typeof patch.speedMode === 'string') out.speedMode = patch.speedMode.trim()
   return out
 }
 
@@ -169,21 +173,30 @@ function validateSettings (next) {
     if (!existsSync(next.sourcePath)) throw new Error(`回放文件不存在: ${next.sourcePath}`)
     if (!statSync(next.sourcePath).isFile()) throw new Error(`回放文件不是文件: ${next.sourcePath}`)
   }
-  return { ...next, pre, post }
+  const speedMode = next.speedMode === 'fast' ? 'fast' : (next.speedMode === undefined || next.speedMode === 'standard' ? 'standard' : null)
+  if (!speedMode) throw new Error('速度模式仅支持 standard 或 fast')
+  return { ...next, pre, post, speedMode }
 }
 
+/**
+ * 探测一个命令能不能跑。
+ *
+ * 用异步 execFile 而不是 execFileSync：/health 是未鉴权的 GET，同步探测会把整个宿主
+ * 事件循环钉住（pwsh 冷启动/网络盘上最坏十几秒），而它只是诊断接口。
+ */
 function probe (command, args, env) {
-  try {
-    execFileSync(command, args, {
+  return new Promise((resolve) => {
+    execFile(command, args, {
       timeout: 5000,
       windowsHide: true,
       stdio: 'ignore',
       ...(env ? { env: { ...process.env, ...env } } : {})
+    }, (error) => {
+      if (!error) { resolve({ ok: true }); return }
+      const code = error.code
+      resolve({ ok: false, error: code === 'ENOENT' ? '未找到该命令' : String(error.message).split('\n')[0] })
     })
-    return { ok: true }
-  } catch (error) {
-    return { ok: false, error: error.code === 'ENOENT' ? '未找到该命令' : String(error.message).split('\n')[0] }
-  }
+  })
 }
 
 /** 实际使用哪个引擎：显式配置优先，auto 看 JS 引擎文件在不在。 */
@@ -228,7 +241,8 @@ export function apply (ctx, config) {
     sourcePath: typeof persisted.sourcePath === 'string' ? persisted.sourcePath : cfg.sourcePath,
     outputDir: pick(persisted.outputDir, cfg.outputDir),
     pre: numberInRange(persisted.pre, 0, 10, cfg.pre),
-    post: numberInRange(persisted.post, 0, 10, cfg.post)
+    post: numberInRange(persisted.post, 0, 10, cfg.post),
+    speedMode: persisted.speedMode === 'fast' ? 'fast' : (persisted.speedMode === 'standard' ? 'standard' : cfg.speedMode)
   }
 
   /** jobId -> 运行记录。作业结算后仍保留，供卡片/接口读取结果。 */
@@ -296,7 +310,11 @@ export function apply (ctx, config) {
     }
     if (job && typeof job.updateProgress === 'function') {
       const pct = Math.round(rec.pct ?? 0)
-      job.updateProgress(`${pct}%${rec.progress ? ` ${rec.progress}` : ''}`)
+      try {
+        job.updateProgress(`${pct}%${rec.progress ? ` ${rec.progress}` : ''}`)
+      } catch {
+        // 作业已结束/被回收：进度上报失败不影响引擎继续跑，结果仍能从 run 记录读
+      }
     }
   }
 
@@ -306,6 +324,7 @@ export function apply (ctx, config) {
     const outDir = path.join(request.outputDir || settings.outputDir, stem)
     const pre = numberInRange(request.pre, 0, 10, settings.pre)
     const post = numberInRange(request.post, 0, 10, settings.post)
+    const speedMode = request.speedMode === 'fast' ? 'fast' : (request.speedMode === 'standard' ? 'standard' : settings.speedMode)
     const initialEngine = resolveEngine(cfg)
     if (initialEngine === 'js' && !existsSync(cfg.engineScript)) {
       throw new Error(`JS 引擎不存在: ${cfg.engineScript}（改 config.engine: ps，或修正 engineScript）`)
@@ -361,16 +380,32 @@ export function apply (ctx, config) {
       env: cfg.modelsDir ? { ...process.env, TACK_OCR_MODELS: cfg.modelsDir } : undefined,
       keepWork: cfg.keepWork,
       encoder: cfg.encoder,
-      fastCopy: cfg.fastCopy,
-      extract: cfg.extract,
+      // 面板/工具显式选了「标准」就真的走逐帧精确，不再继承配置里的 fastCopy/extract：
+      // 否则 UI 上写着「标准（逐帧精确）」，产物却是 -c copy 的关键帧对齐（文案与产物不符）。
+      // resolveConfig() 里已经做过一次「配了 fastCopy/extract=keyframe 就默认 fast」的换算。
+      fastCopy: speedMode === 'fast',
+      extract: speedMode === 'fast' ? 'keyframe' : 'full',
       ocrJobs: cfg.ocrJobs,
       cutJobs: cfg.cutJobs
     }, {
-      onEvent: (event) => applyEvent(rec, event, job),
+      // 这两个回调在子进程 stdout 的 data 监听器里同步执行：宿主回收作业/取消后
+      // job.updateProgress / job.append 可能抛异常，一旦冒出去就是 uncaughtException
+      // （不是 Promise rejection），会带走整个 Host 进程。
+      onEvent: (event) => {
+        try {
+          applyEvent(rec, event, job)
+        } catch (error) {
+          rec.log.push(`[plugin] 事件处理失败: ${String(error?.message ?? error)}`)
+        }
+      },
       onLog: (line) => {
-        rec.log.push(line)
-        if (rec.log.length > 200) rec.log.shift()
-        if (job && typeof job.append === 'function') job.append(`${line}\n`, { channel: 'log' })
+        try {
+          rec.log.push(line)
+          if (rec.log.length > 200) rec.log.shift()
+          if (job && typeof job.append === 'function') job.append(`${line}\n`, { channel: 'log' })
+        } catch (error) {
+          rec.log.push(`[plugin] 日志上报失败: ${String(error?.message ?? error)}`)
+        }
       }
     })
 
@@ -618,25 +653,91 @@ export function apply (ctx, config) {
   }))
 
   // ── 路由 ────────────────────────────────────────────────────
+  // 路由只服务本机页面（docs/PLUGIN-PLAN.md 「路由只服务本机：校验 Origin/Host」）：
+  //   1. 带 Origin 的请求必须与本服务同源；Host 必须是回环地址（防 DNS rebinding）；
+  //   2. 会改状态的方法要求 application/json —— 跨站的表单/纯文本 POST 连 preflight 都过不了；
+  //   3. 只有通过校验才回填 Access-Control-Allow-Origin，不再无脑放开 `*`。
+  const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\]|\[::ffff:127\.0\.0\.1\])(:\d+)?$/i
+
+  const declaredOrigin = () => {
+    try {
+      const value = typeof ctx.webServer.getOrigin === 'function' ? ctx.webServer.getOrigin() : null
+      return typeof value === 'string' && value.trim() ? value.trim().replace(/\/+$/, '') : null
+    } catch {
+      return null
+    }
+  }
+
+  const allowRequest = (req, res) => {
+    const headers = req.headers || {}
+    const origin = headers.origin
+    if (origin !== undefined) {
+      const declared = declaredOrigin()
+      const host = String(headers.host || '')
+      const proto = req.socket && req.socket.encrypted ? 'https' : 'http'
+      // 宿主声明了自己的 origin 就以它为准，同时也接受「Origin 与 Host 自洽」的同源请求
+      // （本地端口/别名不同写法时两边可能不完全一致）。
+      const allowed = new Set([
+        declared,
+        host ? `${proto}://${host}` : null,
+        cfg.allowFileOrigin === true ? 'null' : null
+      ].filter(Boolean))
+      if (!allowed.has(origin)) {
+        sendText(res, 403, 'forbidden origin')
+        return false
+      }
+      // 宿主没有声明自己的 origin 时，只认回环 Host：否则 evil.com 解析到 127.0.0.1
+      // 也能让自己的 Origin 与 Host 自洽，从而绕过同源检查（DNS rebinding）。
+      if (!declared && origin !== 'null' && !LOOPBACK_HOST.test(host)) {
+        sendText(res, 403, 'forbidden host')
+        return false
+      }
+      if (typeof res.setHeader === 'function') {
+        res.setHeader('Access-Control-Allow-Origin', origin)
+        res.setHeader('Vary', 'Origin')
+      }
+    }
+
+    const method = String(req.method || 'GET').toUpperCase()
+    if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+      const type = String(headers['content-type'] || '').toLowerCase()
+      // 没有 body 的 POST（取消、pick-dir 的空 JSON 体在客户端仍带 content-type）不必强求；
+      // 有 body 就必须是 JSON，这样仅靠 text/plain 就能发起的跨站请求会被挡在解析之前。
+      const hasBody = Number(headers['content-length'] || 0) > 0 || headers['transfer-encoding'] !== undefined
+      if (hasBody && !type.startsWith('application/json')) {
+        sendText(res, 415, 'content-type must be application/json')
+        return false
+      }
+    }
+    return true
+  }
+
   const route = (kind, routePath, handler) => {
-    ctx.effect(() => ctx.webServer.register({ kind, path: routePath, handler }))
+    ctx.effect(() => ctx.webServer.register({
+      kind,
+      path: routePath,
+      handler: (req, res) => {
+        if (!allowRequest(req, res)) return undefined
+        return handler(req, res)
+      }
+    }))
   }
 
   const healthPayload = async () => {
     const engine = resolveEngine(cfg)
     const checks = {
-      ffmpeg: probe('ffmpeg', ['-version']),
+      ffmpeg: await probe('ffmpeg', ['-version']),
       script: await probeFile(engine === 'ps' ? cfg.scriptPath : cfg.engineScript),
       ocr: await probeFile(cfg.ocrExe)
     }
     if (engine === 'js') {
       // Electron 的 execPath 不是 node.exe，探测时同样要按 node 跑
       const nodeEnv = /^node(\.exe)?$/i.test(path.basename(cfg.nodePath)) ? undefined : { ELECTRON_RUN_AS_NODE: '1' }
-      checks.node = probe(cfg.nodePath, ['--version'], nodeEnv)
+      checks.node = await probe(cfg.nodePath, ['--version'], nodeEnv)
       checks.pwsh = { ok: true, note: 'engine=js，未使用（auto 回落时才需要）' }
     } else {
       checks.node = { ok: true, note: 'engine=ps，未使用' }
-      checks.pwsh = probe(cfg.pwshPath, ['-NoProfile', '-Command', '$PSVersionTable.PSVersion.ToString()'])
+      checks.pwsh = await probe(cfg.pwshPath, ['-NoProfile', '-Command', '$PSVersionTable.PSVersion.ToString()'])
     }
     const modelsPath = cfg.modelsDir
     checks.models = modelsPath
@@ -675,9 +776,20 @@ export function apply (ctx, config) {
     }
   }
 
+  // 诊断结果缓存 30s：/health 会起 ffmpeg/node/pwsh 三次探测，未鉴权可被反复打，
+  // 而它只是排障用的快照，没必要每次真跑。
+  let healthCache = null
+  let healthCacheAt = 0
   route('exact', '/autoreel/api/health', async (req, res) => {
     try {
-      sendJson(res, 200, await healthPayload())
+      if (healthCache && Date.now() - healthCacheAt < 30000) {
+        sendJson(res, 200, healthCache)
+        return
+      }
+      const payload = await healthPayload()
+      healthCache = payload
+      healthCacheAt = Date.now()
+      sendJson(res, 200, payload)
     } catch (error) {
       sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })
     }
@@ -732,7 +844,8 @@ export function apply (ctx, config) {
         sourcePath: patch.sourcePath !== undefined ? patch.sourcePath : settings.sourcePath,
         outputDir: patch.outputDir !== undefined ? patch.outputDir : settings.outputDir,
         pre: patch.pre !== undefined ? patch.pre : settings.pre,
-        post: patch.post !== undefined ? patch.post : settings.post
+        post: patch.post !== undefined ? patch.post : settings.post,
+        speedMode: patch.speedMode !== undefined ? patch.speedMode : settings.speedMode
       })
       saveStoredSettings(next)
       Object.assign(settings, next)
@@ -784,13 +897,17 @@ export function apply (ctx, config) {
       const replayDir = pick(asked.replaysDir, settings.replaysDir)
       if (!path.isAbsolute(replayDir)) throw new Error('回放目录需要绝对路径')
       if (!existsSync(replayDir)) throw new Error(`回放目录不存在: ${replayDir}`)
-      const source = asked.source ? await resolveSource(asked.source) : (await latestReplay(replayDir)).path
+      const askedSource = typeof asked.source === 'string' ? asked.source.trim() : ''
+      const source = askedSource && askedSource !== 'latest'
+        ? await resolveSource(askedSource)
+        : (await latestReplay(replayDir)).path
       const pre = numberInRange(asked.pre, 0, 10, settings.pre)
       const post = numberInRange(asked.post, 0, 10, settings.post)
       const outputDir = pick(asked.outputDir, settings.outputDir)
       if (!path.isAbsolute(outputDir)) throw new Error('输出目录需要绝对路径')
       mkdirSync(outputDir, { recursive: true })
-      const started = startRun({ source, localId: cfg.localId, roi: asked.roi, pre, post, outputDir })
+      const speedMode = asked.speedMode === 'fast' || asked.speedMode === 'standard' ? asked.speedMode : settings.speedMode
+      const started = startRun({ source, localId: cfg.localId, roi: asked.roi, pre, post, outputDir, speedMode })
       sendJson(res, 202, { ok: true, id: started.id ?? started.rec.id, run: publicRun(started.rec) })
     } catch (error) {
       const busy = /已有剪辑任务在跑/.test(String(error?.message ?? ''))
@@ -804,7 +921,13 @@ export function apply (ctx, config) {
   })
 
   route('prefix', RUNS_ROUTE, (req, res) => {
-    const suffix = decodeURIComponent(new URL(req.url, 'http://localhost').pathname.slice(RUNS_ROUTE.length).replace(/^\/+/, ''))
+    let suffix
+    try {
+      suffix = decodeURIComponent(new URL(req.url, 'http://localhost').pathname.slice(RUNS_ROUTE.length).replace(/^\/+/, ''))
+    } catch {
+      sendJson(res, 400, { error: 'bad url' })
+      return
+    }
     const [rawId, action] = suffix.split('/')
     const rec = runs.get(rawId)
     if (!rec) { sendJson(res, 404, { error: 'job not found' }); return }
@@ -834,8 +957,9 @@ export function apply (ctx, config) {
         dir: settings.outputDir,
         items: decorated,
         summary: summarize(decorated),
-        // 没有侧车的老成片杀数未知；前端显示「待分析」，不要当成 0 杀
-        hasPartialData: decorated.some((i) => typeof i.kills !== 'number')
+        // 没有侧车的老成片杀数未知；前端显示「待分析」，不要当成 0 杀。
+        // 手工变体（ACE 版/修正版）按设计就不带侧车，不该让整墙一直提示「待分析」。
+        hasPartialData: decorated.some((i) => i.variant === '' && typeof i.kills !== 'number')
       })
     } catch (error) {
       sendJson(res, 500, { error: String(error?.message ?? error) })
@@ -846,13 +970,23 @@ export function apply (ctx, config) {
     if (req.method !== 'POST') { sendText(res, 405, 'method not allowed'); return }
     try {
       const body = await readJsonBody(req)
-      const stem = typeof body.stem === 'string' ? body.stem : ''
+      const stem = typeof body.stem === 'string' ? body.stem.trim() : ''
+      const file = typeof body.file === 'string' && body.file.trim() ? path.basename(body.file.trim()) : REEL_NAME
       const runId = typeof body.id === 'string' ? body.id : ''
       const rec = runId ? runs.get(runId) : null
       // 有 run 记录时选中它的成片文件（explorer /select 会打开所在目录并选中）
-      const target = rec && rec.output
-        ? rec.output
-        : (stem ? path.join(settings.outputDir, stem, REEL_NAME) : settings.outputDir)
+      let target
+      if (rec && rec.output) {
+        target = rec.output
+      } else {
+        const root = path.resolve(settings.outputDir)
+        const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep
+        target = stem ? path.resolve(root, stem, file) : root
+        if (target !== root && !target.startsWith(rootPrefix)) {
+          sendJson(res, 403, { ok: false, error: 'forbidden' })
+          return
+        }
+      }
       if (process.platform !== 'win32') {
         spawn('open', [target], { detached: true, stdio: 'ignore' }).unref()
         sendJson(res, 200, { ok: true, target, code: 0 })
@@ -893,14 +1027,15 @@ export function apply (ctx, config) {
     // 面板发起的一次 run：输出目录可能还没保存，按 run 记录直接定位到它的成片
     const runMedia = /^run\/([^/]+)\/highlight_reel\.mp4$/.exec(rel)
     if (runMedia) {
-      const rec = runs.get(decodeURIComponent(runMedia[1]))
+      const rec = runs.get(runMedia[1])
       if (!rec || !rec.output) { sendText(res, 404, 'not found'); return }
       await serveFile(req, res, path.join(rec.outDir, REEL_NAME))
       return
     }
     const root = path.resolve(settings.outputDir)
+    const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep
     const abs = path.resolve(root, rel)
-    if (abs !== root && !abs.startsWith(root + path.sep)) { sendText(res, 403, 'forbidden'); return }
+    if (abs !== root && !abs.startsWith(rootPrefix)) { sendText(res, 403, 'forbidden'); return }
     // 成片是 .mp4，封面是 .jpg（引擎写的 / 作品库按需补的）；其它类型一律不放行
     const ext = path.extname(abs).toLowerCase()
     if (!MEDIA_EXT.has(ext)) { sendText(res, 403, 'forbidden'); return }

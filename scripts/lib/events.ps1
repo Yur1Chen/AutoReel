@@ -175,37 +175,64 @@ function Get-CommonPrefix {
 # 不用「全体候选的公共前缀」：只要混进一条误检（个别素材里会有黄值很高的非本机行），
 # 公共前缀就会被拉短到 1 个字符。改为「取支持度最高的公共前缀」——两两取最长公共前缀，
 # 再用它去统计有多少候选支持，离群点自然被稀释掉。
+function Get-BestPrefixFor {
+    param(
+        [string[]] $Distinct,
+        [int]      $MinSamples = 2
+    )
+    if ($Distinct.Count -lt $MinSamples) { return $null }
+    $best = $null; $bestSupport = 0
+    foreach ($a in $Distinct) {
+        foreach ($b in $Distinct) {
+            if ($a -ceq $b) { continue }
+            $p = Get-CommonPrefix @($a, $b)
+            if ($p.Length -lt 2) { continue }
+            $support = @($Distinct | Where-Object { $_.StartsWith($p) }).Count
+            # 前缀不能等于「支持它的某条文本」：那说明这段公共部分把受害者也吃进去了。
+            # 注意只能看支持者，无关的等长离群点不该否决（例如前缀 4 字，另有 4 字的误检行）。
+            if (@($Distinct | Where-Object { $_.StartsWith($p) -and $_.Length -eq $p.Length }).Count -gt 0) { continue }
+            if ($support -gt $bestSupport -or ($support -eq $bestSupport -and $p.Length -gt $(if ($best) { $best.Length } else { 0 }))) {
+                $best = $p; $bestSupport = $support
+            }
+        }
+    }
+    if (-not $best -or $bestSupport -lt $MinSamples) { return $null }
+    return [pscustomobject]@{ id = $best; support = $bestSupport }
+}
+
 function Get-LocalIdFromTexts {
     param(
         [string[]] $Texts,
         [int]      $MinSamples = 2
     )
-    $distinct = @(
+    $rawDistinct = @(
         $Texts |
-        ForEach-Object { ($_ -replace '[\s\p{P}]', '') -replace '^[^\p{IsCJKUnifiedIdeographs}]+', '' } |
+        ForEach-Object { $_ -replace '[\s\p{P}]', '' } |
         Where-Object { $_ } |
         Select-Object -Unique
     )
-    if ($distinct.Count -lt $MinSamples) { return $null }
-
-    $best = $null; $bestSupport = 0
-    foreach ($a in $distinct) {
-        foreach ($b in $distinct) {
-            if ($a -ceq $b) { continue }
-            $p = Get-CommonPrefix @($a, $b)
-            if ($p.Length -lt 2) { continue }
-            $support = @($distinct | Where-Object { $_.StartsWith($p) }).Count
-            # 前缀不能等于「支持它的某条文本」：那说明这段公共部分把受害者也吃进去了。
-            # 注意只能看支持者，无关的等长离群点不该否决（例如前缀 4 字，另有 4 字的误检行）。
-            if (@($distinct | Where-Object { $_.StartsWith($p) -and $_.Length -eq $p.Length }).Count -gt 0) { continue }
-            if ($support -gt $bestSupport -or ($support -eq $bestSupport -and $p.Length -gt $best.Length)) {
-                $best = $p; $bestSupport = $support
-            }
-        }
+    $cjkDistinct = @(
+        $rawDistinct |
+        ForEach-Object { $_ -replace '^[^\p{IsCJKUnifiedIdeographs}]+', '' } |
+        Where-Object { $_ } |
+        Select-Object -Unique
+    )
+    $rawBest = Get-BestPrefixFor -Distinct $rawDistinct -MinSamples $MinSamples
+    $cjkBest = Get-BestPrefixFor -Distinct $cjkDistinct -MinSamples $MinSamples
+    if (-not $rawBest) { return $(if ($cjkBest) { $cjkBest.id } else { $null }) }
+    if (-not $cjkBest) { return $rawBest.id }
+    if ($cjkBest.support -gt $rawBest.support) { return $cjkBest.id }
+    if ($cjkBest.support -lt $rawBest.support) { return $rawBest.id }
+    # 支持度打平：raw 前缀若是「cjk 前缀 + 前面的非汉字噪声」，说明图标噪声被所有样本
+    # 一致地误读进了开头，取 cjk 才是干净 ID。英文 ID 的 cjk 一侧剥出的是受害者名，
+    # 不会构成 raw 的真后缀，所以仍走 raw（与 BUGS #1 的修复一致）。
+    if ($rawBest.id -cne $cjkBest.id -and
+        $rawBest.id.EndsWith([string]$cjkBest.id, [StringComparison]::Ordinal) -and
+        $rawBest.id.Length -gt $cjkBest.id.Length -and
+        ($rawBest.id.Substring(0, $rawBest.id.Length - $cjkBest.id.Length) -notmatch '[\p{IsCJKUnifiedIdeographs}]')) {
+        return $cjkBest.id
     }
-    if (-not $best) { return $null }
-    if ($bestSupport -lt $MinSamples) { return $null }
-    return $best
+    return $rawBest.id
 }
 
 # 收集「行首黄框」的行，再推断本机 ID；样本不足或前缀不可信时返回 $null。

@@ -45,27 +45,36 @@ const routeOf = (p) => routes.find((r) => r.path === p)
 assert.ok(routeOf('/autoreel/api/settings'), 'settings 路由未注册')
 assert.ok(routeOf('/autoreel/api/cut'), 'cut 路由未注册')
 
-async function call (routePath, { method = 'GET', url = routePath, body } = {}) {
+const HOST = '127.0.0.1:64040'
+
+async function call (routePath, { method = 'GET', url = routePath, body, headers = {} } = {}) {
   const route = routeOf(routePath)
+  const payload = body === undefined ? null : Buffer.from(JSON.stringify(body), 'utf8')
   const req = {
     method,
     url,
-    headers: {},
+    headers: {
+      host: HOST,
+      ...(payload ? { 'content-type': 'application/json', 'content-length': String(payload.length) } : {}),
+      ...headers
+    },
     async *[Symbol.asyncIterator] () {
-      if (body !== undefined) yield Buffer.from(JSON.stringify(body), 'utf8')
+      if (payload) yield payload
     }
   }
   const res = {
     status: 0,
     headers: null,
+    extraHeaders: {},
     payload: '',
+    setHeader (name, value) { this.extraHeaders[String(name).toLowerCase()] = value },
     writeHead (status, headers) { this.status = status; this.headers = headers },
     end (payload) { this.payload = payload || '' }
   }
   await route.handler(req, res)
   let json = null
   try { json = JSON.parse(res.payload) } catch { json = res.payload }
-  return { status: res.status, json }
+  return { status: res.status, json, headers: { ...res.headers, ...res.extraHeaders } }
 }
 
 // 1. 默认值来自配置
@@ -151,7 +160,7 @@ const withoutSidecar = path.join(wallOut, '2025.09.14 - 10.48.16.04')
 fs.mkdirSync(withSidecar, { recursive: true })
 fs.mkdirSync(withoutSidecar, { recursive: true })
 // 空 .mp4 足以让 library 收进列表（ffprobe 失败只会让时长/分辨率留空，不丢条目）
-fs.writeFileSync(path.join(withSidecar, 'highlight_reel.mp4'), Buffer.alloc(0))
+fs.writeFileSync(path.join(withSidecar, 'highlight_reel.mp4'), Buffer.alloc(4096))
 fs.writeFileSync(path.join(withSidecar, 'poster.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xd9]))
 fs.writeFileSync(path.join(withSidecar, 'kills.json'), JSON.stringify({
   version: 1,
@@ -160,7 +169,7 @@ fs.writeFileSync(path.join(withSidecar, 'kills.json'), JSON.stringify({
   post: 1.5,
   tier: 'ace',
   maxEngagement: 5,
-  reel: { file: 'highlight_reel.mp4', duration: 25.5, sizeMb: 52.4, width: 2560, height: 1440, fps: 60 },
+  reel: { file: 'highlight_reel.mp4', duration: 25.5, sizeMb: 0, width: 2560, height: 1440, fps: 60 },
   kills: [
     { t: 7, timeInReel: 3.5, victim: '贤者', segment: 1, text: '乐邦詹士贤者' },
     { t: 9, timeInReel: 5.5, victim: '芮娜', segment: 1, text: '乐邦詹士芮娜' }
@@ -196,6 +205,80 @@ console.log('[PASS] /api/library 带侧车数据、封面 URL 与汇总；无侧
 res = await call('/autoreel/media', { url: '/autoreel/media/' + encodeURIComponent('2026.11.21 - 23.24.02.04') + '/secret.txt' })
 assert.equal(res.status, 403)
 console.log('[PASS] media 路由拒绝非媒体后缀')
+
+// 9c. 空字符串 pre 被拒，不被静默转成 0
+res = await call('/autoreel/api/settings', { method: 'POST', body: { pre: '' } })
+assert.equal(res.status, 400)
+console.log('[PASS] 空字符串 pre 返回 400')
+
+// 9d. reveal 拒绝路径穿越
+res = await call('/autoreel/api/reveal', { method: 'POST', body: { stem: '../../etc' } })
+assert.equal(res.status, 403)
+console.log('[PASS] /api/reveal 拒绝路径穿越')
+
+// 9e. runs 畸形 URL 编码返回 400 而不崩溃
+res = await call('/autoreel/api/runs', { url: '/autoreel/api/runs/%E0%A4%A' })
+assert.equal(res.status, 400)
+console.log('[PASS] /api/runs 畸形编码返回 400')
+
+// 9f. 4K 视频分辨率标签正确标为 4K
+const uhdDir = path.join(wallOut, '2026.11.22 - 12.00.00.00')
+fs.mkdirSync(uhdDir, { recursive: true })
+fs.writeFileSync(path.join(uhdDir, 'highlight_reel.mp4'), Buffer.alloc(4096))
+fs.writeFileSync(path.join(uhdDir, 'poster.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xd9]))
+fs.writeFileSync(path.join(uhdDir, 'kills.json'), JSON.stringify({
+  version: 1, localId: 'ToneAim', pre: 3.5, post: 1.5, tier: 'ace', maxEngagement: 6,
+  // sizeMb: 0 = 测试桩不校验体积，直接用侧车里的分辨率
+  reel: { file: 'highlight_reel.mp4', duration: 15, sizeMb: 0, width: 3840, height: 2160, fps: 60 },
+  kills: [], segments: []
+}))
+res = await call('/autoreel/api/library')
+const uhd = res.json.items.find((i) => i.stem === '2026.11.22 - 12.00.00.00')
+assert.equal(uhd.resolution, '4K')
+console.log('[PASS] /api/library 正确识别 4K 分辨率')
+
+// 9g. speedMode 保存与校验
+res = await call('/autoreel/api/settings', { method: 'POST', body: { speedMode: 'fast' } })
+assert.equal(res.status, 200)
+assert.equal(res.json.settings.speedMode, 'fast')
+res = await call('/autoreel/api/settings', { method: 'POST', body: { speedMode: 'turbo' } })
+assert.equal(res.status, 400)
+console.log('[PASS] speedMode 保存与非法值校验')
+
+// 9h. 侧车与文件大小对不上（取消/崩溃留下的半成品）时不能照信侧车
+const staleDir = path.join(wallOut, '2026.11.22 - 13.00.00.00')
+fs.mkdirSync(staleDir, { recursive: true })
+fs.writeFileSync(path.join(staleDir, 'highlight_reel.mp4'), Buffer.alloc(4096))
+fs.writeFileSync(path.join(staleDir, 'poster.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xd9]))
+fs.writeFileSync(path.join(staleDir, 'kills.json'), JSON.stringify({
+  version: 1,
+  localId: 'ToneAim',
+  reel: { file: 'highlight_reel.mp4', duration: 15, sizeMb: 40, width: 3840, height: 2160, fps: 60 },
+  kills: [],
+  segments: []
+}))
+res = await call('/autoreel/api/library')
+const stale = res.json.items.find((i) => i.stem === '2026.11.22 - 13.00.00.00')
+assert.ok(stale, '侧车过期的成片仍应出现在作品库')
+assert.notEqual(stale.resolution, '4K')
+console.log('[PASS] 侧车与文件大小对不上时不照信侧车')
+
+// 10. 路由来源校验：跨站 Origin 被拒，同源放行
+res = await call('/autoreel/api/settings', { headers: { origin: 'https://evil.example' } })
+assert.equal(res.status, 403)
+res = await call('/autoreel/api/settings', { headers: { origin: `http://${HOST}` } })
+assert.equal(res.status, 200)
+assert.equal(res.headers['access-control-allow-origin'], `http://${HOST}`)
+console.log('[PASS] 跨站 Origin 返回 403，同源放行并回填 ACAO')
+
+// 11. 有 body 的非 JSON 请求被拒（挡掉能绕过 preflight 的跨站简单请求）
+res = await call('/autoreel/api/settings', {
+  method: 'POST',
+  body: { pre: 99 },
+  headers: { 'content-type': 'text/plain' }
+})
+assert.equal(res.status, 415)
+console.log('[PASS] text/plain 的 POST 返回 415')
 
 for (const dispose of disposers) dispose()
 fs.rmSync(sandbox, { recursive: true, force: true })
