@@ -190,25 +190,8 @@ export function commonPrefix (strings) {
   return p
 }
 
-function normalizeIdCandidate (text) {
-  return String(text ?? '').replace(NOISE, '').replace(LEADING_NON_CJK, '')
-}
-
-/**
- * 从「行首带黄框」的文本里推断本机 ID。纯函数，便于测试。
- *
- * 不用「全体候选的公共前缀」：只要混进一条误检（个别素材里会有黄值很高的非本机行），
- * 公共前缀就会被拉短到 1 个字符。改为「取支持度最高的公共前缀」——两两取最长公共前缀，
- * 再用它去统计有多少候选支持，离群点自然被稀释掉。
- *
- * @param {string[]} texts
- * @param {{minSamples?:number}} [options]
- * @returns {string|null}
- */
-export function localIdFromTexts (texts, { minSamples = 2 } = {}) {
-  const distinct = [...new Set((texts ?? []).map(normalizeIdCandidate).filter(Boolean))]
+function bestPrefixFor (distinct, minSamples) {
   if (distinct.length < minSamples) return null
-
   let best = null
   let bestSupport = 0
   for (const a of distinct) {
@@ -226,9 +209,45 @@ export function localIdFromTexts (texts, { minSamples = 2 } = {}) {
       }
     }
   }
-  if (!best) return null
-  if (bestSupport < minSamples) return null
-  return best
+  if (!best || bestSupport < minSamples) return null
+  return { id: best, support: bestSupport }
+}
+
+/**
+ * 从「行首带黄框」的文本里推断本机 ID。纯函数，便于测试。
+ *
+ * 不用「全体候选的公共前缀」：只要混进一条误检（个别素材里会有黄值很高的非本机行），
+ * 公共前缀就会被拉短到 1 个字符。改为「取支持度最高的公共前缀」——两两取最长公共前缀，
+ * 再用它去统计有多少候选支持，离群点自然被稀释掉。
+ *
+ * 同时兼容中/英文 ID：分别在「仅去空白标点（保留拉丁字母）」和「剥掉开头非汉字图标噪声」
+ * 两套候选上算支持度，择优返回；支持度相同时优先保留未剥前缀的结果，避免英文 ID 杀中文对手时被剥空。
+ *
+ * @param {string[]} texts
+ * @param {{minSamples?:number}} [options]
+ * @returns {string|null}
+ */
+export function localIdFromTexts (texts, { minSamples = 2 } = {}) {
+  const list = texts ?? []
+  const rawDistinct = [...new Set(list.map(t => String(t ?? '').replace(NOISE, '')).filter(Boolean))]
+  const cjkDistinct = [...new Set(rawDistinct.map(t => t.replace(LEADING_NON_CJK, '')).filter(Boolean))]
+  const rawBest = bestPrefixFor(rawDistinct, minSamples)
+  const cjkBest = bestPrefixFor(cjkDistinct, minSamples)
+  if (!rawBest) return cjkBest ? cjkBest.id : null
+  if (!cjkBest) return rawBest.id
+  if (cjkBest.support > rawBest.support) return cjkBest.id
+  if (cjkBest.support < rawBest.support) return rawBest.id
+  // 支持度打平：如果 raw 前缀正好是「cjk 前缀 + 前面的非汉字噪声」，说明噪声被所有样本
+  // 一致地误读进了开头（例如同一个武器图标每次都被读成 `IV`），取 cjk 才拿得到干净 ID。
+  // 英文 ID（`ToneAim`）那条路径不会命中：它的 cjk 一侧要么为空，要么剥出的是受害者名，
+  // 不可能构成 raw 的真后缀 —— 所以 BUGS #1 修的「英文 ID 不被剥成受害者名」不受影响。
+  if (rawBest.id !== cjkBest.id &&
+      rawBest.id.endsWith(cjkBest.id) &&
+      rawBest.id.length > cjkBest.id.length &&
+      !/[\u4E00-\u9FFF]/.test(rawBest.id.slice(0, rawBest.id.length - cjkBest.id.length))) {
+    return cjkBest.id
+  }
+  return rawBest.id
 }
 
 /**

@@ -147,10 +147,13 @@ console.log()
 const idCases = [
   { name: '三种不同受害者 → 取公共前缀', texts: ['乐邦詹士Mete0r4', '乐邦詹士困了又困', '乐邦詹士心碎小熊'], expect: '乐邦詹士' },
   { name: '带图标噪声也归一后取前缀', texts: ['比奇堡恶霸鱼being', 'IV 比奇堡恶霸鱼艾斯卡诺', 'm 比奇堡恶霸鱼搞事早把爱玩机瞄'], expect: '比奇堡恶霸鱼' },
+  { name: '噪声一致时也要剥干净（平票取 cjk）', texts: ['IV 比奇堡恶霸鱼being', 'IV 比奇堡恶霸鱼艾斯卡诺', 'IV 比奇堡恶霸鱼搞事早把爱玩机瞄'], expect: '比奇堡恶霸鱼' },
   { name: '只有一个样本 → 不可信', texts: ['乐邦詹士Mete0r4'], expect: null },
   { name: '两条完全相同 → 不可信', texts: ['乐邦詹士Mete0r4', '乐邦詹士Mete0r4'], expect: null },
   { name: '受害者同名导致前缀吃进受害者 → 拒绝', texts: ['乐邦詹士abc', '乐邦詹士abc'], expect: null },
-  { name: '混入两条误检也不影响推断', texts: ['乐邦詹士Mete0r4', '乐邦詹士困了又困', '乐邦詹士雨滴小熊', '别的不相干', '金色传说'], expect: '乐邦詹士' }
+  { name: '混入两条误检也不影响推断', texts: ['乐邦詹士Mete0r4', '乐邦詹士困了又困', '乐邦詹士雨滴小熊', '别的不相干', '金色传说'], expect: '乐邦詹士' },
+  { name: '纯英文 ID 杀英文对手 → 正常推断', texts: ['ToneAim PlayerOne', 'ToneAim Mete0r4', 'ToneAim Being'], expect: 'ToneAim' },
+  { name: '纯英文 ID 杀中文对手 → 不被剥成受害者名', texts: ['ToneAim 乐邦詹士', 'ToneAim 香甜小蝶', 'ToneAim 贤者'], expect: 'ToneAim' }
 ]
 for (const c of idCases) {
   const got = localIdFromTexts(c.texts)

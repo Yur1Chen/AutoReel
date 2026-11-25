@@ -11,7 +11,7 @@
 //!   --models <目录>                 模型目录（也读环境变量 TACK_OCR_MODELS；两者都没有就报错退出）
 //!   --no-prefilter                  关掉前置空槽/底色过滤（A/B 用）
 //!   --no-dedup                      关掉帧间去重（A/B 用）
-//!   --prefilter-min <比例>          前置过滤的「击杀条像素占比」阈值，默认 0.04
+//!   --prefilter-min <比例>          前置过滤的「击杀条像素占比」阈值，默认 0.06
 //!   --dedup-max <比例>              判定两帧相同的平均绝对差上限（0–1），默认 0.012
 //!
 //! 批量模式（图片数 > 1）下，每张图之前先输出一行 `F<TAB><路径>` 作为分组标记，
@@ -26,7 +26,7 @@
 //!      成 32×8 灰度块算平均绝对差（MAD），够像就直接复用上一帧的识别结果，不再推理。
 //!      去重只在同一槽位（同一父目录）内做，槽位切换时自然不成立。
 
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -40,13 +40,14 @@ fn usage() {
     eprintln!("用法:");
     eprintln!("  kfocr <图片> [<图片2> ...]");
     eprintln!("  kfocr --list <文件>            # 每行一个图片路径");
-    eprintln!("  kfocr --marker <比例> --list <文件>  # 只算行首黄框占比，输出 M<TAB>路径<TAB>百分比");
+    eprintln!("  kfocr --marker <比例> --list <文件>  # 只算行首黄框占比，输出 M<TAB>百分比<TAB>路径（路径含 TAB 时只切前两段）");
     eprintln!("  kfocr --stats --list <文件>     # 只算像素特征（校准前置过滤用）");
     eprintln!("  kfocr --models <目录> ...      # 指定模型目录（也可用环境变量 TACK_OCR_MODELS）");
     eprintln!("  --no-prefilter / --no-dedup    # 关掉前置过滤 / 帧间去重（A/B 用）");
     eprintln!("  --prefilter-min <比例>         # 击杀条底色占比低于它就算空槽，默认 0.06");
     eprintln!("  --prefilter-yellow <比例>      # 行首金框兜底：有金框就不算空槽，默认 0.01");
-    eprintln!("  --dedup-max <比例>             # 帧间 MAD 上限，默认 0.012");
+    eprintln!("  --dedup-max <比例>             # 帧间 MAD 上限（0,1），默认 0.012；关去重用 --no-dedup");
+    eprintln!("  --with-marker <比例>           # OCR 同趟顺手输出有文本帧的金框分值 M<TAB>百分比<TAB>路径");
 }
 
 // 一行击杀条裁剪图里「行首淡黄像素」的占比（%）。
@@ -184,10 +185,11 @@ fn gray_blocks(img: &image::RgbaImage) -> Vec<f32> {
         .collect()
 }
 
-/// 两个灰度块的平均绝对差（0–1）。
+/// 两个灰度块的平均绝对差（0–1）；长度不一致视为「完全不像」（INFINITY 而不是 1.0，
+/// 否则 --dedup-max 1.0 会把「不可比」也当成「相同」直接复用上一帧）。
 fn mad(a: &[f32], b: &[f32]) -> f32 {
     if a.len() != b.len() || a.is_empty() {
-        return 1.0;
+        return f32::INFINITY;
     }
     let mut acc = 0f64;
     for i in 0..a.len() {
@@ -203,6 +205,8 @@ struct FrameCache {
     gray: Vec<f32>,
     /// 该帧识别到的行（TSV 的 i/坐标/score/text 原文，逐行）
     lines: Vec<String>,
+    /// 开启 --with-marker 时缓存该帧的行首金框分值
+    marker: Option<f64>,
 }
 
 fn main() {
@@ -212,6 +216,7 @@ fn main() {
     let mut list: Option<PathBuf> = None;
     let mut quiet = false;
     let mut marker: Option<f64> = None;
+    let mut with_marker: Option<f64> = None;
     let mut stats = false;
     let mut prefilter = true;
     let mut dedup = true;
@@ -240,9 +245,11 @@ fn main() {
                 }
             },
             "--dedup-max" => match args.next().and_then(|s| s.parse::<f64>().ok()) {
-                Some(x) if (0.0..=1.0).contains(&x) => dedup_max = x,
+                // 不含 1.0：mad <= 1.0 恒真，等于「第一帧之后全部复用」，用户以为的
+                // 「什么都不过滤」其实是「只推理一帧」。要关去重用 --no-dedup。
+                Some(x) if x > 0.0 && x < 1.0 => dedup_max = x,
                 _ => {
-                    eprintln!("--dedup-max 需要 0–1 的比例");
+                    eprintln!("--dedup-max 需要 (0,1) 之间的比例（关去重用 --no-dedup）");
                     std::process::exit(2);
                 }
             },
@@ -263,6 +270,16 @@ fn main() {
                     }
                 }
             }
+            "--with-marker" => {
+                let v = args.next();
+                match v.as_deref().and_then(|s| s.parse::<f64>().ok()) {
+                    Some(x) if x > 0.0 && x <= 1.0 => with_marker = Some(x),
+                    _ => {
+                        eprintln!("--with-marker 需要一个 (0,1] 的比例，例如 --with-marker 0.5");
+                        std::process::exit(2);
+                    }
+                }
+            }
             "--list" => {
                 list = args.next().map(PathBuf::from);
                 if list.is_none() {
@@ -279,18 +296,38 @@ fn main() {
     }
 
     if let Some(l) = list {
-        let file = match std::fs::File::open(&l) {
-            Ok(f) => f,
+        let bytes = match std::fs::read(&l) {
+            Ok(b) => b,
             Err(e) => {
                 eprintln!("打开列表失败 {}: {e}", l.display());
                 std::process::exit(2);
             }
         };
-        for line in BufReader::new(file).lines() {
-            let line = line.unwrap_or_default();
-            let p = line.trim();
-            if !p.is_empty() {
-                images.push(PathBuf::from(p));
+        // PowerShell 5.1 的 Out-File / `>` 默认写 UTF-16LE：按 UTF-8 读会把每一行都变成
+        // 空串并静默丢光所有帧（最后只打印用法）。这里认 BOM 并给出明确错误。
+        if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+            eprintln!(
+                "列表是 UTF-16 编码，kfocr 只认 UTF-8: {}（PowerShell 用 Set-Content -Encoding utf8）",
+                l.display()
+            );
+            std::process::exit(2);
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        let text = text.trim_start_matches('\u{feff}');
+        let mut seen = std::collections::HashSet::new();
+        for (n, raw) in text.lines().enumerate() {
+            // 只剥行尾 \r 和行首 BOM：NTFS 允许路径末尾带空格，trim() 会把这类路径改坏
+            let p = raw.trim_end_matches('\r').trim_start_matches('\u{feff}');
+            if p.trim().is_empty() {
+                continue;
+            }
+            let path = PathBuf::from(p);
+            // 重复路径会让同一帧结果被去重分支重放一遍，同一 (slot,t) 出两条同文本行，
+            // 事件重建会把一次击杀算成两次；读列表时就保序去重。
+            if seen.insert(path.clone()) {
+                images.push(path);
+            } else {
+                eprintln!("[warn] 列表第 {} 行重复，已忽略: {}", n + 1, p);
             }
         }
     }
@@ -305,6 +342,16 @@ fn main() {
         std::process::exit(2);
     }
 
+    // 参数互斥：三者都各自 return，混着给会静默只执行其中一个
+    if marker.is_some() && with_marker.is_some() {
+        eprintln!("--marker 与 --with-marker 不能同时使用（前者只算金框，后者在 OCR 同趟顺手算）");
+        std::process::exit(2);
+    }
+    if stats && with_marker.is_some() {
+        eprintln!("--stats 与 --with-marker 不能同时使用");
+        std::process::exit(2);
+    }
+
     // --marker：纯像素采样，不加载模型（省一次模型加载，也让 JS 引擎不依赖 OCR 模型）
     if let Some(fraction) = marker {
         let stdout = std::io::stdout();
@@ -314,7 +361,8 @@ fn main() {
                 Ok(img) => {
                     let rgba = img.to_rgba8();
                     let score = marker_score(&rgba, fraction, 3);
-                    let _ = writeln!(out, "M\t{}\t{score:.3}", img_path.display());
+                    // 分值与路径分开两个字段，且分值在前：路径允许含 TAB，消费方只切前两段
+                    let _ = writeln!(out, "M\t{score:.3}\t{}", img_path.display());
                 }
                 Err(e) => eprintln!("[skip] {}: {e}", img_path.display()),
             }
@@ -370,14 +418,19 @@ fn main() {
         std::process::exit(2);
     }
 
-    let t0 = Instant::now();
-    let engine = tack_ocr::Engine::load(&models).expect("加载模型失败");
-    eprintln!(
-        "[load] {:.0}ms  models={} images={}",
-        t0.elapsed().as_secs_f64() * 1e3,
-        models.display(),
-        images.len()
-    );
+    // is_dir() 只证明目录在。懒加载下，如果整块都是空槽，Engine::load 一次都不会被调用：
+    // 模型缺件时进程会正常 exit 0、一行输出都没有，上游只会报「无法自动判定本机 ID」，
+    // 把「模型缺文件」这个真因完全盖住。这里只做 is_file() 预检，mmap/反序列化仍然懒加载。
+    for name in ["det.rten", "rec.rten", "ppocrv6_dict.txt"] {
+        let path = models.join(name);
+        if !path.is_file() {
+            eprintln!("OCR 模型缺失: {}", path.display());
+            std::process::exit(2);
+        }
+    }
+
+    // 懒加载模型：全空槽分块（如买枪阶段）跳过全部推理时，完全免去模型加载开销
+    let mut engine: Option<tack_ocr::Engine> = None;
 
     let batch = images.len() > 1;
     let stdout = std::io::stdout();
@@ -386,6 +439,7 @@ fn main() {
     let mut skipped_empty = 0usize;
     let mut skipped_dup = 0usize;
     let mut recognized = 0usize;
+    let mut failed = 0usize;
     let mut cache: Option<FrameCache> = None;
 
     let t_all = Instant::now();
@@ -398,6 +452,7 @@ fn main() {
         let img = match image::open(img_path) {
             Ok(i) => i,
             Err(e) => {
+                failed += 1;
                 eprintln!("[skip] {}: {e}", img_path.display());
                 continue;
             }
@@ -419,7 +474,12 @@ fn main() {
                     for line in &c.lines {
                         let _ = writeln!(out, "{line}");
                     }
-                    cache = Some(FrameCache { group, gray, lines: c.lines.clone() });
+                    if !c.lines.is_empty() {
+                        if let Some(sc) = c.marker {
+                            let _ = writeln!(out, "M\t{sc:.3}\t{}", img_path.display());
+                        }
+                    }
+                    // 保留最初实际推理那一帧的 gray 作为基准，避免慢速渐变产生链式漂移
                     continue;
                 }
             }
@@ -429,19 +489,42 @@ fn main() {
         let feat = analyze(&rgba);
         if prefilter && feat.is_empty(prefilter_min, prefilter_yellow) {
             skipped_empty += 1;
-            cache = Some(FrameCache { group, gray, lines: Vec::new() });
+            cache = Some(FrameCache { group, gray, lines: Vec::new(), marker: None });
             continue;
         }
 
+        let frame_marker = with_marker.map(|frac| marker_score(&rgba, frac, 3));
         let mut bgra = rgba.into_raw();
         for px in bgra.chunks_exact_mut(4) {
             px.swap(0, 2);
         }
 
+        let eng = engine.get_or_insert_with(|| {
+            let t0 = Instant::now();
+            match tack_ocr::Engine::load(&models) {
+                Ok(loaded) => {
+                    eprintln!(
+                        "[load] {:.0}ms  models={} images={}",
+                        t0.elapsed().as_secs_f64() * 1e3,
+                        models.display(),
+                        images.len()
+                    );
+                    loaded
+                }
+                Err(e) => {
+                    // 别用 expect：panic 只会打印 Debug 的枚举名（如 ResourceMissing），
+                    // 调用方从 stderr 里看不出是哪个模型文件出了问题。
+                    eprintln!("加载模型失败 {}: {e}", models.display());
+                    std::process::exit(2);
+                }
+            }
+        });
+
         let t1 = Instant::now();
-        let res = match engine.recognize_bgra(&bgra, w, h) {
+        let res = match eng.recognize_bgra(&bgra, w, h) {
             Ok(r) => r,
             Err(e) => {
+                failed += 1;
                 eprintln!("[skip] {}: {e}", img_path.display());
                 continue;
             }
@@ -476,7 +559,12 @@ fn main() {
             let _ = writeln!(out, "{row}");
             lines.push(row);
         }
-        cache = Some(FrameCache { group, gray, lines });
+        if !lines.is_empty() {
+            if let Some(sc) = frame_marker {
+                let _ = writeln!(out, "M\t{sc:.3}\t{}", img_path.display());
+            }
+        }
+        cache = Some(FrameCache { group, gray, lines, marker: frame_marker });
     }
     let _ = out.flush();
 
@@ -500,6 +588,10 @@ fn main() {
                 skipped_dup,
                 el * 1e3 / images.len() as f64
             );
+        }
+        // 读取/识别失败既不算「推理」也不算「跳过」：单独报一行，别让三个数加起来对不上总数
+        if failed > 0 {
+            eprintln!("[filter] 读取/识别失败 {} 张", failed);
         }
     }
 }

@@ -2,6 +2,55 @@
 
 版本号跟随插件包（`plugin/package.json`）；命令行引擎与 `kfocr` 随包一起发，不单独版本化。
 
+## 未发版 — 代码审查修复（2026-11-25）
+
+来自 `CODE-REVIEW-20261125-fixed.md` 的 P1/P2 修复。
+
+### 安全
+
+- `/autoreel/*` 路由现在校验 Origin/Host（同源 + 回环），并去掉 `Access-Control-Allow-Origin: *`；
+  会改状态的方法要求 `application/json`，跨站的 `text/plain` 简单请求直接 415。与
+  `docs/PLUGIN-PLAN.md` 的「路由只服务本机」一致。
+- `/autoreel/api/health` 改成异步探测 + 30s 缓存，不再用 `execFileSync` 钉住宿主事件循环。
+
+### 判定与引擎一致性
+
+- **本机 ID 推断**：raw/CJK 两条候选打平时，若 raw 前缀只是「行首图标噪声 + 干净 ID」，
+  取干净的那一支（`IV 比奇堡恶霸鱼 …` 不再变成 `IV比奇堡恶霸鱼` 而漏杀）。JS/PS 同步 + 用例。
+- **默认不再硬解**：`--hwaccel` 默认回 `off`，`auto` 只在 `--extract keyframe` 时探测。
+  整片硬解的像素与软解不一致，会让 JS 与 PS 抽出不同的帧。
+- **`+faststart` 统一到拼接那一步**（两个引擎都只在成片上加），成片容器与 SHA 才可比；
+  `test-parity` 的逐字节断言恢复意义。
+- **PS 引擎也写 `out/<素材>/kills.json`**（victim / timeInReel / segment / tier / reel），
+  回落时作品库不再「待分析」；成片改成先写 `.tmp` 再 rename，取消不会留半截覆盖旧片。
+- **单帧分块不再整块丢行**：kfocr 只在 >1 张时输出 `F` 分组行，两个引擎都对「分块只剩 1 张」兜底。
+
+### 作品库
+
+- 侧车的 `reel.sizeMb` 与文件实际大小对不上时回落 `ffprobe`——取消/崩溃留下的
+  「截断成片 + 旧侧车」不再被当成正常成片报旧时长/杀数。
+- 侧车缺 `fps` 时不再显示 `0fps`；手工变体不再触发整墙的「待分析」提示。
+
+### kfocr
+
+- 模型目录缺 `det.rten` / `rec.rten` / `ppocrv6_dict.txt` 时启动即报错（懒加载下整块空槽会
+  静默 exit 0，把真因盖住）；加载失败走 `eprintln!` + exit(2)，不再 panic 只打印枚举名。
+- `M` 行改成「分值在前、路径在最后」，路径含 TAB 也不会丢 marker。
+- `--marker` 与 `--with-marker`、`--stats` 与 `--with-marker` 互斥，不再静默只执行一个。
+- `--list` 认 UTF-16 BOM 并明确报错（PowerShell 5.1 默认编码），路径尾随空格不再被 `trim()` 改坏，
+  重复路径保序去重；`--dedup-max` 不再接受 1.0（那等于「只推理一帧」）。
+
+### 面板
+
+- 插件重启后工具卡片不再永久停在「正在剪辑…」，改为按工具结果收尾并显示成片。
+- 面板选「标准（逐帧精确）」时不再继承配置里的 `fastCopy`/`extract: keyframe`。
+- `pre`/`post` 区间统一为 0–10（与服务端校验一致）。
+
+### 刻意不做
+
+- **不引入自动超时 / 看门狗去 `taskkill` 引擎进程树**：AutoReel 通常在 Valorant 运行时使用，
+  自动强杀进程与腾讯 ACE 反作弊存在冲突风险。卡死仍由用户显式取消（`job_kill` / 面板「取消」）处理。
+
 ## 0.2.1 — 2026-11-25
 
 ### 新增：海报墙（作品库）

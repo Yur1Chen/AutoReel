@@ -172,15 +172,40 @@ export async function buildLibrary (outputDir, tools = {}) {
       const file = path.join(full, name)
       const base = name.replace(/\.[^.]+$/, '')
       const variant = variantOf(name)
-      const probe = await probeVideo(file, ffprobe)
-      if (!probe) continue
-
       // 侧车只描述主成片；变体不套用它的杀数
       const owned = sidecar && variant === '' ? sidecar : null
-      const duration = owned?.reel?.duration ?? probe.duration
-      const width = owned?.reel?.width ?? probe.width
-      const height = owned?.reel?.height ?? probe.height
-      const fps = owned?.reel?.fps ?? probe.fps
+      // 只有「文件确实是侧车描述的那一份」才走侧车快路：取消/崩溃时可能留下
+      // 「新成片（甚至截断）+ 上一版 kills.json」，照信侧车会把坏片报成正常成片，
+      // 还带着旧的时长/分辨率/杀数。用 sizeMb 做一次一致性校验，对不上就回落 ffprobe。
+      const reelMeta = owned && owned.reel && owned.reel.duration > 0 && owned.reel.width > 0 && owned.reel.height > 0
+        ? owned.reel
+        : null
+      let probe = null
+      if (reelMeta) {
+        let info
+        try { info = await stat(file) } catch { continue }
+        const expectedBytes = Number(reelMeta.sizeMb) > 0 ? Number(reelMeta.sizeMb) * 1024 * 1024 : 0
+        const sameFile = info.size > 0 && (!expectedBytes || Math.abs(info.size - expectedBytes) <= 1024 * 1024)
+        if (sameFile) {
+          probe = {
+            duration: reelMeta.duration,
+            width: reelMeta.width,
+            height: reelMeta.height,
+            fps: Number(reelMeta.fps) > 0 ? Number(reelMeta.fps) : 0,
+            bytes: info.size,
+            mtimeMs: info.mtimeMs
+          }
+        }
+      }
+      if (!probe) {
+        probe = await probeVideo(file, ffprobe)
+        if (!probe) continue
+      }
+
+      const duration = probe.duration
+      const width = probe.width
+      const height = probe.height
+      const fps = probe.fps
       const hasPoster = await ensurePoster(full, owned ? file : firstReel, duration, ffmpeg)
 
       items.push({
@@ -196,7 +221,7 @@ export async function buildLibrary (outputDir, tools = {}) {
         width,
         height,
         fps,
-        resolution: width >= 2500 ? '2K' : width >= 1900 ? '1080p' : width ? `${width}×${height}` : '',
+        resolution: width >= 3800 ? '4K' : width >= 2500 ? '2K' : width >= 1900 ? '1080p' : width ? `${width}×${height}` : '',
         localId: owned?.localId ?? null,
         kills: owned ? (owned.kills?.length ?? 0) : null,
         segments: owned ? (owned.segments?.length ?? 0) : null,

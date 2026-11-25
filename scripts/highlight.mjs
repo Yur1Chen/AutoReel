@@ -40,7 +40,7 @@
  *   --extract <full|keyframe>  抽帧策略。full=整片解码后按 fps 取样（默认，帧级精确）；
  *                              keyframe=GOP 允许时只解关键帧（快 7×，但取样帧可能相差
  *                              最多一个取样间隔，成片时间戳同样有这点偏差）
- *   --hwaccel <off|cuda|d3d11va> 硬解。仅对 --extract keyframe 有明显收益；
+ *   --hwaccel <off|auto|cuda|d3d11va> 硬解。仅对 --extract keyframe 有明显收益；
  *                              full 模式下实测比软解更慢（每帧都要把 1440p 拷回内存），默认 off
  *   --encoder <libx264|nvenc|auto> 切片编码器，默认 libx264（与 PS 引擎逐字节一致）；
  *                              nvenc 快约 1.4×，但同画质文件大约 1.8×
@@ -152,8 +152,10 @@ function parseArgs (argv) {
   }
   if (!opts.source) throw new Error('缺少 --source <源录像>')
   if (!['full', 'keyframe'].includes(opts.extract)) throw new Error(`--extract 需要 full 或 keyframe（收到 ${opts.extract}）`)
-  if (!['off', 'cuda', 'd3d11va'].includes(opts.hwaccel)) throw new Error(`--hwaccel 需要 off / cuda / d3d11va（收到 ${opts.hwaccel}）`)
-  if (!['libx264', 'nvenc', 'auto'].includes(opts.encoder)) throw new Error(`--encoder 需要 libx264 / nvenc / auto（收到 ${opts.encoder}）`)
+  if (!['off', 'auto', 'cuda', 'd3d11va'].includes(opts.hwaccel)) throw new Error(`--hwaccel 需要 off / auto / cuda / d3d11va（收到 ${opts.hwaccel}）`)
+  if (!['libx264', 'nvenc', 'qsv', 'amf', 'auto'].includes(opts.encoder)) throw new Error(`--encoder 需要 libx264 / nvenc / qsv / amf / auto（收到 ${opts.encoder}）`)
+  if (!Number.isFinite(opts.scanFps) || opts.scanFps <= 0) throw new Error('--scan-fps 需要大于 0 的数字')
+  if (!Number.isInteger(opts.chunkSize) || opts.chunkSize < 1) throw new Error('--chunk-size 需要正整数')
   if (!Number.isInteger(opts.cutJobs) || opts.cutJobs < 1) throw new Error('--cut-jobs 需要正整数')
   if (!Number.isInteger(opts.ocrJobs) || opts.ocrJobs < 0) throw new Error('--ocr-jobs 需要正整数')
   return opts
@@ -226,43 +228,37 @@ async function probeGop (file) {
   return { gop: gaps[Math.floor(gaps.length / 2)], keys: keys.length }
 }
 
-// 硬解能不能用：真解几帧最省事，比查 `-hwaccels` 可靠（列出来不代表驱动可用）。
-async function probeHwaccel (kind, file) {
+// 硬解能不能用：用真实的「硬件帧 fps + hwdownload」链路解 2 帧验证，比查 `-hwaccels` 可靠。
+// 关键点：把 fps 放在 hwdownload 之前，只把每秒 scanFps 帧拷回内存，PCIe 带宽降 30 倍。
+function hwOutputFmt (kind) {
+  return kind === 'd3d11va' ? 'd3d11' : kind
+}
+
+async function probeHwaccel (kind, file, scanFps = 2) {
   try {
-    await runProcess(opts.ffmpeg, ['-v', 'error', '-hwaccel', kind, '-i', file, '-frames:v', '3', '-f', 'null', '-'])
+    await runProcess(opts.ffmpeg, [
+      '-v', 'error', '-hwaccel', kind, '-hwaccel_output_format', hwOutputFmt(kind),
+      '-i', file, '-vf', `fps=${scanFps},hwdownload,format=nv12`, '-frames:v', '2', '-f', 'null', '-'
+    ])
     return true
   } catch {
     return false
   }
 }
 
-// 封面取哪一帧：优先「场景切换最剧烈」的那一刻（开火/击杀就是一次大跳变）。
-// 只用 ffmpeg 的 scene 检测，不额外装依赖；找不到明显切换就退回 45% 处。
-async function pickPosterTime (file, duration) {
+// 封面取哪一帧：直接取最高连杀段里的击杀瞬间（无需二次解码整条成片）。
+function pickPosterTimeFromKills (kills, segList, duration) {
   const fallback = Math.max(0.3, Math.min(3.4, duration * 0.45))
-  try {
-    const { stderr } = await runProcess(opts.ffmpeg, [
-      '-v', 'info', '-an', '-i', file,
-      '-vf', "select='gt(scene,0.28)',metadata=print",
-      '-f', 'null', '-'
-    ])
-    const hits = []
-    let pending = null
-    for (const line of stderr.split(/\r?\n/)) {
-      const t = /pts_time:([\d.]+)/.exec(line)
-      if (t) { pending = Number(t[1]); continue }
-      const s = /lavfi\.scene_score=([\d.]+)/.exec(line)
-      if (s && pending !== null) hits.push({ t: pending, score: Number(s[1]) })
-    }
-    const lo = duration * 0.12
-    const hi = duration * 0.88
-    const candidates = hits.filter(h => h.t >= lo && h.t <= hi)
-    if (candidates.length > 0) {
-      candidates.sort((a, b) => b.score - a.score)
-      return Math.min(candidates[0].t + 0.12, Math.max(0.3, duration - 0.15))
-    }
-  } catch {}
-  return fallback
+  if (!Array.isArray(kills) || kills.length === 0) return fallback
+  let bestSeg = null
+  if (Array.isArray(segList) && segList.length > 0) {
+    bestSeg = segList.reduce((a, b) => (b.kills > a.kills ? b : a), segList[0])
+  }
+  const pool = bestSeg ? kills.filter(k => k.segment === bestSeg.index && Number.isFinite(k.timeInReel)) : []
+  const valid = pool.length > 0 ? pool : kills.filter(k => Number.isFinite(k.timeInReel))
+  if (valid.length === 0) return fallback
+  const chosen = valid[Math.floor((valid.length - 1) / 2)]
+  return Math.max(0.2, Math.min(Math.max(0.2, duration - 0.15), chosen.timeInReel - 0.15))
 }
 
 async function main () {
@@ -284,7 +280,7 @@ async function main () {
   if (!(await exists(modelsDir))) throw new Error(`OCR 模型目录不存在: ${modelsDir}`)
 
   // 素材名：去掉 "Valorant " 前缀和 ".DVR" 后缀，作为输出目录名
-  const stem = path.basename(source, path.extname(source)).replace(/^Valorant\s+/, '').replace(/\.DVR$/, '')
+  const stem = path.basename(source, path.extname(source)).replace(/^Valorant\s+/, '').replace(/\.DVR$/i, '')
   const outDir = opts.out ? path.resolve(opts.out) : path.join(ROOT, 'out', stem)
   // 中间产物默认进系统临时目录：用户只需要成片，这些文件不该出现在 out/ 里
   const workDir = opts.work ? path.resolve(opts.work) : path.join(os.tmpdir(), 'AutoReel', stem)
@@ -367,10 +363,16 @@ async function main () {
           + ` > 取样间隔 ${(1 / opts.scanFps).toFixed(2)}s（采样点 ${keys} 个），回退整片解码`)
       } else {
         note(`   keyframe 模式：GOP≈${gop.toFixed(2)}s（采样点 ${keys} 个），只解关键帧`)
-        if (hw === 'off') {
-          for (const kind of ['cuda', 'd3d11va']) {
-            if (await probeHwaccel(kind, source)) { hw = kind; break }
-          }
+      }
+    }
+
+    if (!opts.legacyExtract && hw === 'auto') {
+      // 只有 keyframe 模式值得硬解；整片解码（full）在 BENCHMARKS 里实测比软解慢，
+      // 而且硬解的像素与软解不完全一致（JS 与 PS 会抽出不同的帧），所以 auto 在 full 下退回 off。
+      hw = 'off'
+      if (extractMode === 'keyframe') {
+        for (const kind of ['cuda', 'd3d11va']) {
+          if (await probeHwaccel(kind, source, opts.scanFps)) { hw = kind; break }
         }
       }
     }
@@ -385,24 +387,24 @@ async function main () {
       attempts.push({ mode: 'keyframe', hw: 'off' })
       attempts.push({ mode: 'full', hw: 'off' })
     } else {
-      attempts.push({ mode: 'full', hw })
-      if (hw !== 'off') attempts.push({ mode: 'full', hw: 'off' })
+      if (hw !== 'off') attempts.push({ mode: 'full', hw })
+      attempts.push({ mode: 'full', hw: 'off' })
     }
 
-    // 单次解码 + split=N，每条分支只裁自己那条 ROI
+    // 单次解码 + split=N，每条分支只裁自己那条 ROI；硬解版先 fps 再 hwdownload，避免拷回全量 60fps 显存帧
     const branches = slots.map((_, i) => `[b${i}]`)
-    const graph = [`fps=${opts.scanFps},split=${slots.length}${branches.join('')}`]
-    for (let s = 0; s < slots.length; s++) {
-      graph.push(`${branches[s]}crop=${slotW}:${slotH}:${slotX}:${slots[s]}[s${s}]`)
-    }
+    const cropLines = slots.map((y, s) => `${branches[s]}crop=${slotW}:${slotH}:${slotX}:${y}[s${s}]`)
     const fgFile = path.join(workDir, 'fg.txt')
-    await fs.writeFile(fgFile, graph.join(';'), 'ascii')
+    const fgHwFile = path.join(workDir, 'fg_hw.txt')
+    await fs.writeFile(fgFile, [`fps=${opts.scanFps},split=${slots.length}${branches.join('')}`, ...cropLines].join(';'), 'ascii')
+    await fs.writeFile(fgHwFile, [`fps=${opts.scanFps},hwdownload,format=nv12,split=${slots.length}${branches.join('')}`, ...cropLines].join(';'), 'ascii')
     const mapArgs = []
     for (let s = 0; s < slots.length; s++) {
-      mapArgs.push('-map', `[s${s}]`, path.join(workDir, 'slots', String(s), '%04d.png'))
+      // 中间帧关闭 PNG zlib 压缩，省掉 720 次压缩与解压（无损且更快）
+      mapArgs.push('-map', `[s${s}]`, '-compression_level', '0', path.join(workDir, 'slots', String(s), '%04d.png'))
     }
 
-    let done = false
+    let usedAttempt = null
     for (const attempt of attempts) {
       await resetSlots()
       try {
@@ -412,27 +414,30 @@ async function main () {
             await runProcess(opts.ffmpeg, [
               '-y', '-v', 'error', '-i', source,
               '-vf', `fps=${opts.scanFps},crop=${slotW}:${slotH}:${slotX}:${slots[s]}`,
+              '-compression_level', '0',
               path.join(workDir, 'slots', String(s), '%04d.png')
             ])
           }
         } else {
-          const hwArgs = attempt.hw !== 'off' ? ['-hwaccel', attempt.hw] : []
+          const useHw = attempt.hw !== 'off'
+          const hwArgs = useHw ? ['-hwaccel', attempt.hw, '-hwaccel_output_format', hwOutputFmt(attempt.hw)] : []
           const skipArgs = attempt.mode === 'keyframe' ? ['-skip_frame', 'nokey'] : []
           await runProcess(opts.ffmpeg, [
-            '-y', '-v', 'error', ...hwArgs, ...skipArgs, '-i', source, '-/filter_complex', fgFile, ...mapArgs
+            '-y', '-v', 'error', ...hwArgs, ...skipArgs, '-i', source,
+            '-/filter_complex', useHw ? fgHwFile : fgFile, ...mapArgs
           ])
         }
-        if ((await countFrames()) > 0) { done = true; break }
+        if ((await countFrames()) > 0) { usedAttempt = attempt; break }
         note(`   !! ${attempt.mode}${attempt.hw !== 'off' ? `+${attempt.hw}` : ''} 没有产出帧，换下一种配置`)
       } catch (err) {
         note(`   !! ${attempt.mode}${attempt.hw !== 'off' ? `+${attempt.hw}` : ''} 失败（${String(err.message).split('\n')[0]}），换下一种配置`)
       }
     }
-    if (!done) throw new Error('抽帧失败：所有解码配置都没产出帧')
+    if (!usedAttempt) throw new Error('抽帧失败：所有解码配置都没产出帧')
 
     const extractSeconds = (Date.now() - t0) / 1000
     const frames = await countFrames()
-    note(`   抽帧耗时 ${extractSeconds.toFixed(2)}s（${frames} 张，模式 ${extractMode}${hw !== 'off' ? ` + 硬解 ${hw}` : ''}）`)
+    note(`   抽帧耗时 ${extractSeconds.toFixed(2)}s（${frames} 张，模式 ${usedAttempt.mode}${usedAttempt.hw !== 'off' ? ` + 硬解 ${usedAttempt.hw}` : ''}）`)
     emit('progress', { pct: 10, text: `抽帧完成 ${extractSeconds.toFixed(1)}s` })
   }
 
@@ -442,6 +447,7 @@ async function main () {
   note(`   模型: ${modelsDir}`)
   // 缓存的是「所有识别到的行」（未按 ID 过滤），这样 --local-id auto 和换 ID 重跑都不用重跑 OCR
   const rowsFile = path.join(workDir, 'rows.json')
+  const markerMap = new Map()
   let rows
   if (opts.reuse && (await exists(rowsFile))) {
     const parsed = JSON.parse((await fs.readFile(rowsFile, 'utf8')).replace(/^\uFEFF/, ''))
@@ -476,7 +482,10 @@ async function main () {
 
     // kfocr 的前置过滤/去重默认开着（空槽不推理、连续同帧复用上一次结果）。
     // 关掉只用于 A/B：两者都不改变「有文本的帧」的识别结果，只省掉推理次数。
-    const ocrFlags = ['--quiet', '--models', modelsDir]
+    // 带上 --with-marker 0.5：新版 kfocr 同趟输出 M 行，免去第二次解码。
+    // 旧版 kfocr 不认这个 flag，会把它和 0.5 当成两个图片路径（多两条 [skip]，结果行不受影响），
+    // 随后走下面的 --marker 兜底；如果连 --marker 也不支持，会明确报错让人重建 kfocr。
+    const ocrFlags = ['--quiet', '--models', modelsDir, '--with-marker', '0.5']
     if (!opts.prefilter) ocrFlags.push('--no-prefilter')
     if (!opts.dedup) ocrFlags.push('--no-dedup')
     const filterStats = { ran: 0, skipped: 0, empty: 0, dup: 0 }
@@ -497,7 +506,7 @@ async function main () {
       // 并发跑多个分块进程：单个 kfocr 实例只喂 60 张（批长拐点），此时进程内并行度用不满，
       // 多进程才吃得下 CPU。实测 720 帧（过滤后 ~160 张推理）：1 路 13.2s → 4 路 3.8s，
       // 且成片逐字节不变（rows 会按 (slot,t) 重排，判定不受调度顺序影响）。
-      const autoJobs = Math.max(1, Math.min(4, Math.floor(os.availableParallelism?.() ?? os.cpus().length) / 4))
+      const autoJobs = Math.max(1, Math.min(4, Math.floor((os.availableParallelism?.() ?? os.cpus().length) / 4)))
       const jobs = Math.max(1, Math.min(opts.ocrJobs || autoJobs, chunkCount))
       let next = 0
       let finished = 0
@@ -507,14 +516,31 @@ async function main () {
           if (c >= chunkCount) return
           const from = c * opts.chunkSize
           const to = Math.min(paths.length - 1, from + opts.chunkSize - 1)
+          const chunkPaths = paths.slice(from, to + 1)
           const listFile = path.join(workDir, `ocr_list_${c}.txt`)
-          await fs.writeFile(listFile, paths.slice(from, to + 1).join('\n'), 'utf8')
+          await fs.writeFile(listFile, chunkPaths.join('\n'), 'utf8')
           const { stdout, stderr } = await runProcess(ocrExe, [...ocrFlags, '--list', listFile])
           let cur = null
           for (const line of stdout.split(/\r?\n/)) {
             if (!line) continue
             if (line.startsWith('F\t')) { cur = line.slice(2); continue }
-            if (!cur) continue
+            // M 行：分值在前、路径在最后（路径里允许有 TAB，所以只切前两个字段）
+            if (line.startsWith('M\t')) {
+              const rest = line.slice(2)
+              const tab = rest.indexOf('\t')
+              if (tab > 0) {
+                const score = Number(rest.slice(0, tab))
+                const file = rest.slice(tab + 1)
+                if (file && Number.isFinite(score)) markerMap.set(file, score)
+              }
+              continue
+            }
+            // kfocr 只在批处理（>1 张）时输出 F 分组行；分块正好剩 1 张时行没有归属，
+            // 以前会被整块丢掉（--chunk-size 1 时全丢），这里用本块的唯一路径兜底。
+            if (!cur) {
+              if (chunkPaths.length !== 1) continue
+              cur = chunkPaths[0]
+            }
             addRow(cur, line)
           }
           // 每个分块进程各报一条汇总（推理/跳过张数），这里加起来，避免只显示最后一块
@@ -552,15 +578,19 @@ async function main () {
   // 比文本顺序可靠。kfocr --marker 只做像素采样（不加载模型），对「有文本的行」全量算一次。
   emit('stage', { name: 'detect', pct: 65, text: '重建击杀事件' })
   const markerPaths = [...new Set(rows.filter(r => r.text && r.path).map(r => r.path))]
-  const markerMap = new Map()
-  if (markerPaths.length > 0) {
+  const missingMarkerPaths = markerPaths.filter(p => !markerMap.has(p))
+  if (missingMarkerPaths.length > 0) {
     const listFile = path.join(workDir, 'marker_list.txt')
-    await fs.writeFile(listFile, markerPaths.join('\n'), 'utf8')
+    await fs.writeFile(listFile, missingMarkerPaths.join('\n'), 'utf8')
     const { stdout } = await runProcess(ocrExe, ['--quiet', '--marker', '0.5', '--list', listFile])
     for (const line of stdout.split(/\r?\n/)) {
       if (!line.startsWith('M\t')) continue
-      const [, file, score] = line.split('\t')
-      markerMap.set(file, Number(score))
+      const rest = line.slice(2)
+      const tab = rest.indexOf('\t')
+      if (tab <= 0) continue
+      const score = Number(rest.slice(0, tab))
+      const file = rest.slice(tab + 1)
+      if (file && Number.isFinite(score)) markerMap.set(file, score)
     }
   }
 
@@ -617,6 +647,11 @@ async function main () {
   // ── 4/4 切片 + 拼接 ──────────────────────────────────────────
   note('[4/4] 切片 + 拼接 ...')
   const segs = highlightSegments(events, { pre: PRE, post: POST, mergeGap: MERGE, maxDuration: MAXSEG })
+  if (segs.length === 0) {
+    throw new Error(events.length === 0
+      ? '未检测到本机玩家击杀，无法生成集锦'
+      : `检测到 ${events.length} 次击杀，但都落在开头 ${PRE + 1}s 内（前摇不足），没有可剪辑的片段`)
+  }
 
   const listFile = path.join(workDir, 'list.txt')
   await fs.rm(listFile, { force: true })
@@ -625,22 +660,32 @@ async function main () {
 
   // 编码参数：libx264 是默认（与 PS 引擎逐字节一致）；nvenc 快一点但同画质文件更大。
   // 两者都按「参数确定 + 失败回退 libx264」处理，避免某台机器没有 NVENC 时整条流水线挂掉。
-  const x264Args = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p']
-  const nvencArgs = ['-c:v', 'h264_nvenc', '-preset', 'p4', '-rc', 'vbr', '-cq', '24', '-b:v', '0', '-pix_fmt', 'yuv420p']
+  const encoderArgs = {
+    libx264: ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p'],
+    nvenc: ['-c:v', 'h264_nvenc', '-preset', 'p4', '-rc', 'vbr', '-cq', '24', '-b:v', '0', '-pix_fmt', 'yuv420p'],
+    qsv: ['-c:v', 'h264_qsv', '-preset', 'veryfast', '-global_quality', '22', '-pix_fmt', 'nv12'],
+    amf: ['-c:v', 'h264_amf', '-quality', 'speed', '-rc', 'cqp', '-qp_i', '22', '-qp_p', '22', '-pix_fmt', 'yuv420p']
+  }
+  const encoderLabel = { libx264: 'libx264', nvenc: 'h264_nvenc（硬编）', qsv: 'h264_qsv（核显硬编）', amf: 'h264_amf（AMD 硬编）' }
   let encoder = opts.encoder
-  if (encoder !== 'libx264') {
-    // 探测一次就够：起一个 1 帧的空编码，失败就整轮退回 libx264
-    try {
-      await runProcess(opts.ffmpeg, [
-        '-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=256x144:d=0.1',
-        ...nvencArgs, '-f', 'null', '-'
-      ])
-      if (encoder === 'auto') encoder = 'nvenc'
-      note(`   编码器: ${encoder === 'nvenc' ? 'h264_nvenc（硬编）' : 'libx264'}`)
-    } catch {
-      if (encoder === 'nvenc') note('   !! h264_nvenc 不可用，回退 libx264')
-      encoder = 'libx264'
+  if (!opts.fastCopy && encoder !== 'libx264') {
+    const candidates = encoder === 'auto' ? ['nvenc', 'qsv', 'amf'] : [encoder]
+    let picked = 'libx264'
+    for (const cand of candidates) {
+      try {
+        await runProcess(opts.ffmpeg, [
+          '-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=256x144:d=0.1',
+          ...encoderArgs[cand], '-f', 'null', '-'
+        ])
+        picked = cand
+        break
+      } catch {}
     }
+    if (picked === 'libx264' && encoder !== 'auto') {
+      note(`   !! ${encoder} 不可用，回退 libx264`)
+    }
+    encoder = picked
+    note(`   编码器: ${encoderLabel[encoder]}`)
   }
 
   const clips = [] // { index, path, dur, text }
@@ -660,23 +705,23 @@ async function main () {
   const renderClip = async (c) => {
     try {
       // --fast-copy：直接从最近关键帧 -c copy，零重编码（段落首尾会有最多一个 GOP 的误差）
-      const videoArgs = opts.fastCopy ? ['-c', 'copy'] : (encoder === 'nvenc' ? nvencArgs : x264Args)
+      const videoArgs = opts.fastCopy ? ['-c', 'copy'] : (encoderArgs[encoder] ?? encoderArgs.libx264)
       const audioArgs = opts.fastCopy ? [] : ['-c:a', 'aac', '-b:a', '192k']
       await runProcess(opts.ffmpeg, [
         '-y', '-v', 'error',
         '-ss', String(segs[c.index - 1].start), '-i', source, '-t', String(c.dur),
-        ...videoArgs, ...audioArgs, '-movflags', '+faststart',
+        ...videoArgs, ...audioArgs,
         c.path
       ])
     } catch (err) {
-      if (encoder === 'nvenc' && !opts.fastCopy) {
+      if (encoder !== 'libx264' && !opts.fastCopy) {
         // 单片硬编失败：退回 libx264 重来，并把本轮后面的段也切回软编
-        note(`   !! #${c.index} nvenc 失败，改用 libx264（${String(err.message).split('\n')[0]}）`)
+        note(`   !! #${c.index} ${encoder} 失败，改用 libx264（${String(err.message).split('\n')[0]}）`)
         encoder = 'libx264'
         await runProcess(opts.ffmpeg, [
           '-y', '-v', 'error',
           '-ss', String(segs[c.index - 1].start), '-i', source, '-t', String(c.dur),
-          ...x264Args, '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart',
+          ...encoderArgs.libx264, '-c:a', 'aac', '-b:a', '192k',
           c.path
         ])
         return
@@ -703,13 +748,17 @@ async function main () {
   await Promise.all(Array.from({ length: cutJobs }, cutWorker))
 
   // 拼接顺序必须按段号，不能按完成顺序
+  let validClips = 0
   for (const c of clips) {
     if (!(await exists(c.path))) { note(`   !! 切片失败 ${c.path}`); continue }
-    await fs.appendFile(listFile, `file '${c.path.replace(/\\/g, '/')}'\n`, 'utf8')
+    const escaped = c.path.replace(/\\/g, '/').replace(/'/g, "'\\''")
+    await fs.appendFile(listFile, `file '${escaped}'\n`, 'utf8')
+    validClips++
   }
+  if (validClips === 0) throw new Error('所有切片都失败，无法拼接成片')
 
   const reel = path.join(workDir, 'highlight_reel.mp4')
-  await runProcess(opts.ffmpeg, ['-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', listFile, '-c', 'copy', reel])
+  await runProcess(opts.ffmpeg, ['-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', listFile, '-c', 'copy', '-movflags', '+faststart', reel])
   note(`   切片 + 拼接耗时 ${((Date.now() - swCut) / 1000).toFixed(1)}s${opts.fastCopy ? '（-c copy 无损直剪）' : ''}`)
 
   // ── 侧车元数据：kills.json（成片旁边那份，海报墙/作品库靠它取数）──────
@@ -748,8 +797,7 @@ async function main () {
     text: sg.text
   }))
   const maxEngagement = segList.reduce((m, s) => Math.max(m, s.kills), 0)
-  const Tiers = { 5: 'ace', 4: '4k', 3: '3k', 2: '2k' }
-  const tier = Tiers[maxEngagement] ?? null
+  const tier = maxEngagement >= 5 ? 'ace' : maxEngagement === 4 ? '4k' : maxEngagement === 3 ? '3k' : maxEngagement === 2 ? '2k' : null
 
   const meta = {
     version: 1,
@@ -799,7 +847,7 @@ async function main () {
   // 失败就退回 45% 处。作品库直接用它，不用每次开墙都跑 ffmpeg。
   const posterFile = path.join(outDir, 'poster.jpg')
   try {
-    const posterAt = await pickPosterTime(final, durSec)
+    const posterAt = pickPosterTimeFromKills(kills, segList, durSec)
     await runProcess(opts.ffmpeg, [
       '-y', '-v', 'error', '-ss', String(posterAt), '-i', final,
       '-frames:v', '1', '-vf', 'scale=960:-2', '-q:v', '5', posterFile
