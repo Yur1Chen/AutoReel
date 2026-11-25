@@ -157,6 +157,35 @@ tack-core = { git = "https://github.com/Yur1Chen/Tack", rev = "<同一个提交>
 仓库里的 `plugin/` 被清空（11 个文件全没），`git restore -- plugin` 才恢复。
 换装前先 `git status` 确认干净（或备份），或者在换装前先 `remove_bundle`。
 
+### 开发期：用源码目录（link）调试
+
+不想每改一行就打一次包时，让 profile 直接指向仓库里的 `plugin/`
+（`install_bundle` 不接受同名覆盖，所以先 remove 再装）：
+
+```
+plugin_manager  remove_bundle   @local/auto-reel
+plugin_manager  install_bundle  D:\AIworks\AutoReel\plugin
+```
+
+装完 profile 的 `node_modules/@local/auto-reel` 是指向 `plugin/` 的 junction，
+改代码不用再打包。两个必须知道的点：
+
+1. **源码树里没有 `models/`**（那是打包时从 `-Models` 复制进去的）。要在 profile 的
+   `cordis.patch.yml` 给 `auto-reel` 行补一项，否则 `/autoreel/api/health` 的 `models` 是 false：
+
+   ```yaml
+   - id: auto-reel
+     name: "@local/auto-reel"
+     config:
+       modelsDir: "D:/AIworks/AutoReel/dist/stage/package/models"
+   ```
+
+2. **改完 Host 代码要重挂插件才生效**：`set_bundle enabled=false` → `true`（或重启 DSH）；
+   `client.js` 的改动还要刷新页面。`/autoreel/api/health` 的 `engine` / `checks` 能直接看出
+   代码是不是新的（link 模式下包目录靠 realpath 还原，否则会退化成 pwsh 且报 OCR 不存在）。
+
+测完要回到 tgz 发布时，先提交再换装（见上面的 junction 坑）。
+
 ### 发布清单（本机执行）
 ```powershell
 # 1. 确认工作区干净、测试通过

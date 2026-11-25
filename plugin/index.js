@@ -7,7 +7,7 @@
  * - 浏览器侧数据走 ctx.webServer 路由（自定义 @Remote 需要 typert 代码生成，bundle 用不了）。
  */
 import path from 'node:path'
-import { existsSync, readFileSync, writeFileSync, mkdirSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, mkdirSync, statSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { execFile, spawn } from 'node:child_process'
 import { stat } from 'node:fs/promises'
@@ -17,7 +17,18 @@ import { sendJson, sendText, readJsonBody, serveFile } from './lib/http.js'
 import { listReplays, latestReplay, stemOf } from './lib/replays.js'
 import { buildLibrary, summarize } from './lib/library.js'
 
-const HERE = path.dirname(fileURLToPath(import.meta.url))
+// 「源码目录（link）」方式安装时，模块 URL 会落在 profile 的 junction 上
+// （...\.dsh\profiles\<p>\node_modules\@local\auto-reel）；不还原成真实目录的话，
+// HERE 下面的 engine/、bin/ 和 REPO 下面的 scripts/、kfocr/、out/ 全都找不到，
+// 插件会静默退化成 pwsh 引擎并报「OCR 可执行文件不存在」。
+const HERE = (() => {
+  const dir = path.dirname(fileURLToPath(import.meta.url))
+  try {
+    return realpathSync(dir)
+  } catch {
+    return dir
+  }
+})()
 const REPO = path.resolve(HERE, '..')
 const REEL_NAME = 'highlight_reel.mp4'
 const VERSION = '0.2.1'

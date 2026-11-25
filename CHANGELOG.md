@@ -45,6 +45,8 @@
 - 插件重启后工具卡片不再永久停在「正在剪辑…」，改为按工具结果收尾并显示成片。
 - 面板选「标准（逐帧精确）」时不再继承配置里的 `fastCopy`/`extract: keyframe`。
 - `pre`/`post` 区间统一为 0–10（与服务端校验一致）。
+- **以「源码目录（link）」安装时按 realpath 还原包目录**：以前 HERE 落在 profile 的
+  junction 上，`scripts/`、`kfocr/`、`out/` 全找不到，插件会静默退化成 pwsh 引擎。
 
 ### 刻意不做
 
