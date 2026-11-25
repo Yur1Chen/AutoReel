@@ -17,8 +17,8 @@
 
 - **本机 ID 推断**：raw/CJK 两条候选打平时，若 raw 前缀只是「行首图标噪声 + 干净 ID」，
   取干净的那一支（`IV 比奇堡恶霸鱼 …` 不再变成 `IV比奇堡恶霸鱼` 而漏杀）。JS/PS 同步 + 用例。
-- **默认不再硬解**：`--hwaccel` 默认回 `off`，`auto` 只在 `--extract keyframe` 时探测。
-  整片硬解的像素与软解不一致，会让 JS 与 PS 抽出不同的帧。
+- **默认不再整片硬解**：`--hwaccel` 默认 `auto`，但只在 `--extract keyframe`（快档）里真的探测；
+  full 模式一律软解。整片硬解的像素与软解不一致，会让 JS 与 PS 抽出不同的帧，而且实测更慢。
 - **`+faststart` 统一到拼接那一步**（两个引擎都只在成片上加），成片容器与 SHA 才可比；
   `test-parity` 的逐字节断言恢复意义。
 - **PS 引擎也写 `out/<素材>/kills.json`**（victim / timeInReel / segment / tier / reel），

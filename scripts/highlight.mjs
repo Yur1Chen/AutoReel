@@ -40,8 +40,9 @@
  *   --extract <full|keyframe>  抽帧策略。full=整片解码后按 fps 取样（默认，帧级精确）；
  *                              keyframe=GOP 允许时只解关键帧（快 7×，但取样帧可能相差
  *                              最多一个取样间隔，成片时间戳同样有这点偏差）
- *   --hwaccel <off|auto|cuda|d3d11va> 硬解。仅对 --extract keyframe 有明显收益；
- *                              full 模式下实测比软解更慢（每帧都要把 1440p 拷回内存），默认 off
+ *   --hwaccel <off|auto|cuda|d3d11va> 硬解。默认 auto：只在 --extract keyframe 下探测
+ *                              （那里硬解有 7× 收益）；full 模式即使 auto 也退回软解
+ *                              （整片硬解更慢，且像素与软解不完全一致）
  *   --encoder <libx264|nvenc|auto> 切片编码器，默认 libx264（与 PS 引擎逐字节一致）；
  *                              nvenc 快约 1.4×，但同画质文件大约 1.8×
  *   --fast-copy                切片走 -c copy 无损直剪（快到 0.2s，段落首尾对齐到关键帧，
@@ -94,7 +95,7 @@ function parseArgs (argv) {
     ffmpeg: 'ffmpeg',
     ffprobe: 'ffprobe',
     extract: 'full',
-    hwaccel: 'off',
+    hwaccel: 'auto',
     encoder: 'libx264',
     fastCopy: false,
     cutJobs: 1,
