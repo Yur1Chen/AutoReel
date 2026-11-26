@@ -190,26 +190,52 @@ export function commonPrefix (strings) {
   return p
 }
 
+/**
+ * 平票/接近平票时偏长前缀的容忍度：支持度 ≥ 最高支持度 × 该比例，才有资格和最长者比较。
+ *
+ * 取 0.75 的依据（2026.11.26 实测素材 `2026.10.13 - 19.52.39.02`）：
+ * 同一条击杀行被 OCR 成 `比奇堡恶霸鱼being` / `比奇堡恶霸雷鱼6being` / `比奇堡恶霸鱼5being`，
+ * 真正的前缀 `比奇堡恶霸鱼` 只被 7/9 个不同文本支持，而截短的 `比奇堡恶霸` 是 9/9。
+ * 只看「支持度最高」会选中截短的那个，把 ID 少认一个字，进而把「雷鱼6being」当成受害者，
+ * 多算出一条击杀。0.75 能让 3/4、4/5、7/9 这种「少数变体」升级成更长前缀，同时挡住
+ * 「某个受害者占了绝大多数」的候选（2/3 = 0.67 < 0.75 不会被当成 ID 的一部分）。
+ */
+export const ID_SUPPORT_RATIO = 0.75
+
 function bestPrefixFor (distinct, minSamples) {
   if (distinct.length < minSamples) return null
-  let best = null
-  let bestSupport = 0
+  /** @type {Map<string, number>} */
+  const candidates = new Map()
   for (const a of distinct) {
     for (const b of distinct) {
       if (a === b) continue
       const p = commonPrefix([a, b])
-      if (p.length < 2) continue
+      if (p.length < 2 || candidates.has(p)) continue
       const support = distinct.filter(s => s.startsWith(p)).length
       // 前缀不能等于「支持它的某条文本」：那说明这段公共部分把受害者也吃进去了。
       // 注意只能看支持者，无关的等长离群点不该否决（例如前缀 4 字，另有 4 字的误检行）。
       if (distinct.some(s => s.startsWith(p) && s.length === p.length)) continue
-      if (support > bestSupport || (support === bestSupport && p.length > (best ? best.length : 0))) {
-        best = p
-        bestSupport = support
-      }
+      candidates.set(p, support)
     }
   }
-  if (!best || bestSupport < minSamples) return null
+  if (candidates.size === 0) return null
+
+  let maxSupport = 0
+  for (const support of candidates.values()) if (support > maxSupport) maxSupport = support
+  const need = Math.max(minSamples, Math.ceil(maxSupport * ID_SUPPORT_RATIO))
+
+  // 在「支持度够接近最高」的候选里取最长的：变体只会让长前缀掉几个支持者，
+  // 不该因此退回到更短、但被变体共同支持的截断前缀。
+  let best = null
+  let bestSupport = 0
+  for (const [p, support] of candidates) {
+    if (support < need) continue
+    if (!best || p.length > best.length || (p.length === best.length && support > bestSupport)) {
+      best = p
+      bestSupport = support
+    }
+  }
+  if (!best) return null
   return { id: best, support: bestSupport }
 }
 
@@ -257,13 +283,61 @@ export function localIdFromTexts (texts, { minSamples = 2 } = {}) {
  * @param {(path:string)=>number} markerOf  行首淡黄占比（0-100）
  * @param {{minScore?:number,minSamples?:number}} [options]
  */
-export function autoLocalId (rows, markerOf, { minScore = 3.0, minSamples = 2 } = {}) {
-  const texts = []
+/**
+ * 把「行首带黄框」的行按时间聚成「一次击杀」的窗口，每个窗口只投一票。
+ *
+ * 一行 killfeed 会在一段停留时间里被 8–10 帧重复采到；如果按帧投票，停留久的行就会
+ * 把 ID 的公共前缀投偏，也会让「同一个受害者占多数」盖过「不同受害者各一次」这个更重要的
+ * 证据。这里按 `gap`（默认 1.5s，小于一次停留的漏采空档）切窗口，每个窗口取 OCR 分数最高的
+ * 那条文本（并列取更长的那条，避免把名字截短）。
+ *
+ * @param {Array<{t:number,text:string,path:string,score?:number}>} rows
+ * @param {(path:string)=>number} markerOf
+ * @param {{minScore?:number,gap?:number}} [options]
+ * @returns {string[]} 每个窗口一条文本
+ */
+export function selfTextsPerOccurrence (rows, markerOf, { minScore = 3.0, gap = 1.5 } = {}) {
+  const picked = []
   for (const r of rows ?? []) {
     if (!r.text || !r.path) continue
     if (markerOf(r.path) < minScore) continue
-    texts.push(r.text)
+    picked.push(r)
   }
+  picked.sort((a, b) => a.t - b.t)
+
+  const windows = []
+  let current = null
+  for (const r of picked) {
+    if (current && r.t - current.lastT <= gap) {
+      current.lastT = r.t
+      current.rows.push(r)
+    } else {
+      current = { lastT: r.t, rows: [r] }
+      windows.push(current)
+    }
+  }
+
+  return windows.map((w) => {
+    let best = w.rows[0]
+    for (const r of w.rows) {
+      const score = Number(r.score ?? 0)
+      const bestScore = Number(best.score ?? 0)
+      if (score > bestScore + 1e-9) best = r
+      else if (Math.abs(score - bestScore) <= 1e-9 && String(r.text).length > String(best.text).length) best = r
+    }
+    return best.text
+  })
+}
+
+/**
+ * 收集「行首黄框」的行，再推断本机 ID；样本不足或前缀不可信时返回 null。
+ *
+ * @param {Array<{t:number,text:string,path:string,score?:number}>} rows
+ * @param {(path:string)=>number} markerOf  行首淡黄占比（0-100）
+ * @param {{minScore?:number,minSamples?:number}} [options]
+ */
+export function autoLocalId (rows, markerOf, { minScore = 3.0, minSamples = 2 } = {}) {
+  const texts = selfTextsPerOccurrence(rows, markerOf, { minScore })
   return localIdFromTexts(texts, { minSamples })
 }
 

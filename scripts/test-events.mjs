@@ -11,6 +11,7 @@ import {
   mergeVariantEvents,
   normalizeKillText,
   localIdFromTexts,
+  autoLocalId,
   dropUnmarkedHits,
   markerChannelUsable,
   highlightSegments
@@ -148,6 +149,8 @@ const idCases = [
   { name: '三种不同受害者 → 取公共前缀', texts: ['乐邦詹士Mete0r4', '乐邦詹士困了又困', '乐邦詹士心碎小熊'], expect: '乐邦詹士' },
   { name: '带图标噪声也归一后取前缀', texts: ['比奇堡恶霸鱼being', 'IV 比奇堡恶霸鱼艾斯卡诺', 'm 比奇堡恶霸鱼搞事早把爱玩机瞄'], expect: '比奇堡恶霸鱼' },
   { name: '噪声一致时也要剥干净（平票取 cjk）', texts: ['IV 比奇堡恶霸鱼being', 'IV 比奇堡恶霸鱼艾斯卡诺', 'IV 比奇堡恶霸鱼搞事早把爱玩机瞄'], expect: '比奇堡恶霸鱼' },
+  { name: '少数变体不该把 ID 截短（支持度 3/4）', texts: ['乐邦詹士Mete0r4', '乐邦詹士困了又困', '乐邦詹士雨滴小熊', '乐邦詹土贤者'], expect: '乐邦詹士' },
+  { name: '某受害者占多数也不能并进 ID', texts: ['乐邦詹士雷鱼1', '乐邦詹士雷鱼2', '乐邦詹士小雨'], expect: '乐邦詹士' },
   { name: '只有一个样本 → 不可信', texts: ['乐邦詹士Mete0r4'], expect: null },
   { name: '两条完全相同 → 不可信', texts: ['乐邦詹士Mete0r4', '乐邦詹士Mete0r4'], expect: null },
   { name: '受害者同名导致前缀吃进受害者 → 拒绝', texts: ['乐邦詹士abc', '乐邦詹士abc'], expect: null },
@@ -160,6 +163,27 @@ for (const c of idCases) {
   const ok = got === c.expect
   if (!ok) failed++
   console.log(`${ok ? '[PASS]' : '[FAIL]'}  ${c.name.padEnd(34)} 期望 ${c.expect ?? '(拒绝)'} 实得 ${got ?? '(拒绝)'}`)
+}
+console.log()
+
+// ── autoLocalId：同一次击杀的多帧只投一票 ───────────────────────────
+{
+  const rows = [
+    { t: 10, text: '乐邦詹士雷鱼6', path: 'a', score: 0.91 },
+    { t: 10.5, text: '乐邦詹士being', path: 'b', score: 0.99 },
+    { t: 11, text: '乐邦詹士being', path: 'c', score: 0.99 },
+    { t: 30, text: '乐邦詹士小雨', path: 'd', score: 0.99 },
+    { t: 60, text: '乐邦詹士心碎', path: 'e', score: 0.99 }
+  ]
+  const got = autoLocalId(rows, () => 10)
+  const ok = got === '乐邦詹士'
+  if (!ok) failed++
+  console.log(`${ok ? '[PASS]' : '[FAIL]'}  ${'同一次击杀的多帧只投一票'.padEnd(30)} 期望 乐邦詹士 实得 ${got ?? '(拒绝)'}`)
+  // 金框不可用的行不参与投票
+  const got2 = autoLocalId(rows.map(r => ({ ...r, path: 'x' })), () => 0)
+  const ok2 = got2 === null
+  if (!ok2) failed++
+  console.log(`${ok2 ? '[PASS]' : '[FAIL]'}  ${'金框不过阈值的行不投票'.padEnd(30)} 期望 (拒绝) 实得 ${got2 ?? '(拒绝)'}`)
 }
 console.log()
 
@@ -226,6 +250,6 @@ if (failed > 0) {
   console.log(`失败 ${failed} 项`)
   process.exit(1)
 } else {
-  console.log(`全部通过（事件 ${killCases.length} + 匹配 ${matchCases.length} + 金框 ${markerCases.length + channelCases.length} + 变体 ${variantCases.length} + ID 推断 ${idCases.length} + 分段 ${segCases.length} + 取整/ROI ${ratioCases.length + roiCases.length}）`)
+  console.log(`全部通过（事件 ${killCases.length} + 匹配 ${matchCases.length} + 金框 ${markerCases.length + channelCases.length} + 变体 ${variantCases.length} + ID 推断 ${idCases.length} + ID 聚合 2 + 分段 ${segCases.length} + 取整/ROI ${ratioCases.length + roiCases.length}）`)
 }
 

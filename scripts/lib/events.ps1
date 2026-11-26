@@ -175,28 +175,46 @@ function Get-CommonPrefix {
 # 不用「全体候选的公共前缀」：只要混进一条误检（个别素材里会有黄值很高的非本机行），
 # 公共前缀就会被拉短到 1 个字符。改为「取支持度最高的公共前缀」——两两取最长公共前缀，
 # 再用它去统计有多少候选支持，离群点自然被稀释掉。
+# 平票/接近平票时偏长前缀的容忍度：支持度 >= 最高支持度 × 该比例，才有资格比长度。
+# 取 0.75 的依据见 events.mjs 里同名常量的注释（10.13 素材的「比奇堡恶霸 / 比奇堡恶霸鱼」）。
+$script:IdSupportRatio = 0.75
+
 function Get-BestPrefixFor {
     param(
         [string[]] $Distinct,
         [int]      $MinSamples = 2
     )
     if ($Distinct.Count -lt $MinSamples) { return $null }
-    $best = $null; $bestSupport = 0
+    $candidates = [System.Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
     foreach ($a in $Distinct) {
         foreach ($b in $Distinct) {
             if ($a -ceq $b) { continue }
             $p = Get-CommonPrefix @($a, $b)
             if ($p.Length -lt 2) { continue }
+            if ($candidates.ContainsKey($p)) { continue }
             $support = @($Distinct | Where-Object { $_.StartsWith($p) }).Count
             # 前缀不能等于「支持它的某条文本」：那说明这段公共部分把受害者也吃进去了。
             # 注意只能看支持者，无关的等长离群点不该否决（例如前缀 4 字，另有 4 字的误检行）。
             if (@($Distinct | Where-Object { $_.StartsWith($p) -and $_.Length -eq $p.Length }).Count -gt 0) { continue }
-            if ($support -gt $bestSupport -or ($support -eq $bestSupport -and $p.Length -gt $(if ($best) { $best.Length } else { 0 }))) {
-                $best = $p; $bestSupport = $support
-            }
+            $candidates[$p] = $support
         }
     }
-    if (-not $best -or $bestSupport -lt $MinSamples) { return $null }
+    if ($candidates.Count -eq 0) { return $null }
+
+    $maxSupport = 0
+    foreach ($v in $candidates.Values) { if ($v -gt $maxSupport) { $maxSupport = $v } }
+    $need = [math]::Max($MinSamples, [math]::Ceiling($maxSupport * $script:IdSupportRatio))
+
+    # 在「支持度够接近最高」的候选里取最长：少数 OCR 变体不该把 ID 退回截断前缀。
+    $best = $null; $bestSupport = 0
+    foreach ($kv in $candidates.GetEnumerator()) {
+        if ($kv.Value -lt $need) { continue }
+        if (-not $best -or $kv.Key.Length -gt $best.Length -or
+            ($kv.Key.Length -eq $best.Length -and $kv.Value -gt $bestSupport)) {
+            $best = $kv.Key; $bestSupport = $kv.Value
+        }
+    }
+    if (-not $best) { return $null }
     return [pscustomobject]@{ id = $best; support = $bestSupport }
 }
 
@@ -235,6 +253,58 @@ function Get-LocalIdFromTexts {
     return $rawBest.id
 }
 
+# 把「行首黄框」的行按时间聚成「一次击杀」的窗口，每个窗口只投一票（与 events.mjs 的
+# selfTextsPerOccurrence 等价）：一行 killfeed 会被 8–10 帧重复采到，按帧投票会让停留久的行
+# 把 ID 的公共前缀投偏，也会让「同一受害者占多数」盖过「不同受害者各一次」这个更重要的证据。
+function Get-SelfTextsPerOccurrence {
+    param(
+        $Rows,
+        [double] $MinScore = 3.0,
+        [double] $WindowFraction = 0.5,
+        [double] $Gap = 1.5,
+        $MarkerMap = $null
+    )
+    $picked = @()
+    foreach ($r in $Rows) {
+        if (-not $r.text -or -not $r.path) { continue }
+        $score = if ($MarkerMap -and $MarkerMap.ContainsKey($r.path)) {
+            $MarkerMap[$r.path]
+        } else {
+            Get-SelfMarkerScore -ImagePath $r.path -Fraction $WindowFraction
+        }
+        if ($score -lt $MinScore) { continue }
+        $picked += $r
+    }
+    $texts = [System.Collections.Generic.List[string]]::new()
+    $group = @()
+    $lastT = $null
+    foreach ($r in @($picked | Sort-Object t)) {
+        if ($null -ne $lastT -and ($r.t - $lastT) -le $Gap) {
+            $group += $r
+            $lastT = $r.t
+            continue
+        }
+        if ($group.Count -gt 0) { $texts.Add((Get-BestTextInGroup @($group))) }
+        $group = @($r)
+        $lastT = $r.t
+    }
+    if ($group.Count -gt 0) { $texts.Add((Get-BestTextInGroup @($group))) }
+    return ,$texts
+}
+
+# 一个时间窗口里取 OCR 分数最高的那条文本；并列时取更长的（避免把名字截短）。
+function Get-BestTextInGroup {
+    param($Group)
+    $best = $null
+    foreach ($r in $Group) {
+        if ($null -eq $best) { $best = $r; continue }
+        if ([double]$r.score -gt ([double]$best.score + 1e-9)) { $best = $r }
+        elseif ([math]::Abs([double]$r.score - [double]$best.score) -le 1e-9 -and
+                ([string]$r.text).Length -gt ([string]$best.text).Length) { $best = $r }
+    }
+    return [string]$best.text
+}
+
 # 收集「行首黄框」的行，再推断本机 ID；样本不足或前缀不可信时返回 $null。
 # -MarkerMap（路径 -> 占比）可由调用方预先算好，省掉每行重算一遍像素。
 function Get-AutoLocalId {
@@ -245,17 +315,7 @@ function Get-AutoLocalId {
         [int]    $MinSamples = 2,
         $MarkerMap = $null
     )
-    $texts = [System.Collections.Generic.List[string]]::new()
-    foreach ($r in $Rows) {
-        if (-not $r.text -or -not $r.path) { continue }
-        $score = if ($MarkerMap -and $MarkerMap.ContainsKey($r.path)) {
-            $MarkerMap[$r.path]
-        } else {
-            Get-SelfMarkerScore -ImagePath $r.path -Fraction $WindowFraction
-        }
-        if ($score -lt $MinScore) { continue }
-        $texts.Add($r.text)
-    }
+    $texts = Get-SelfTextsPerOccurrence -Rows $Rows -MinScore $MinScore -WindowFraction $WindowFraction -MarkerMap $MarkerMap
     return Get-LocalIdFromTexts -Texts $texts -MinSamples $MinSamples
 }
 
