@@ -43,21 +43,22 @@ function run (cmd, args, timeout = 15000) {
     try {
       // stderr 丢弃（ffprobe/ffmpeg 的告警对我们没用）
       child = spawn(cmd, args, { windowsHide: true, stdio: ['ignore', outHandle.fd, 'ignore'] })
+      // 必须先挂 error 监听、再关 fd：spawn 失败（PATH 里没有 ffprobe）会在下一个 tick
+      // 抛 'error'，等到 close(fd) 之后才挂就已经是 uncaughtException，能带走整个 Host 进程。
+      const code = await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          try { child.kill() } catch {}
+          resolve(-1)
+        }, timeout)
+        child.on('error', () => { clearTimeout(timer); resolve(-1) })
+        child.on('close', (c) => { clearTimeout(timer); resolve(c ?? -1) })
+      })
+      if (code !== 0) throw new Error(`${path.basename(cmd)} 退出码 ${code}`)
+      return await readFile(outFile, 'utf8').catch(() => '')
     } finally {
-      await outHandle.close()
+      await outHandle.close().catch(() => {})
+      await rm(outFile, { force: true }).catch(() => {})
     }
-    const code = await new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        try { child.kill() } catch {}
-        resolve(-1)
-      }, timeout)
-      child.on('error', () => { clearTimeout(timer); resolve(-1) })
-      child.on('close', (c) => { clearTimeout(timer); resolve(c ?? -1) })
-    })
-    const text = await readFile(outFile, 'utf8').catch(() => '')
-    await rm(outFile, { force: true }).catch(() => {})
-    if (code !== 0) throw new Error(`${path.basename(cmd)} 退出码 ${code}`)
-    return text
   })()
 }
 
@@ -173,11 +174,12 @@ export async function buildLibrary (outputDir, tools = {}) {
       const base = name.replace(/\.[^.]+$/, '')
       const variant = variantOf(name)
       // 侧车只描述主成片；变体不套用它的杀数
-      const owned = sidecar && variant === '' ? sidecar : null
+      let owned = sidecar && variant === '' ? sidecar : null
       // 只有「文件确实是侧车描述的那一份」才走侧车快路：取消/崩溃时可能留下
       // 「新成片（甚至截断）+ 上一版 kills.json」，照信侧车会把坏片报成正常成片，
-      // 还带着旧的时长/分辨率/杀数。用 sizeMb 做一次一致性校验，对不上就回落 ffprobe。
-      const reelMeta = owned && owned.reel && owned.reel.duration > 0 && owned.reel.width > 0 && owned.reel.height > 0
+      // 还带着旧的时长/分辨率/杀数。fps 缺失时也回落 ffprobe，避免列表显示 0fps。
+      const reelMeta = owned && owned.reel && owned.reel.duration > 0 && owned.reel.width > 0 &&
+        owned.reel.height > 0 && Number(owned.reel.fps) > 0
         ? owned.reel
         : null
       let probe = null
@@ -191,10 +193,13 @@ export async function buildLibrary (outputDir, tools = {}) {
             duration: reelMeta.duration,
             width: reelMeta.width,
             height: reelMeta.height,
-            fps: Number(reelMeta.fps) > 0 ? Number(reelMeta.fps) : 0,
+            fps: Number(reelMeta.fps),
             bytes: info.size,
             mtimeMs: info.mtimeMs
           }
+        } else {
+          // 文件对不上：侧车变成「上一版的历史数据」，杀数/受害者/tier 都不能再信
+          owned = null
         }
       }
       if (!probe) {

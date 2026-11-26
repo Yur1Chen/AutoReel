@@ -195,28 +195,70 @@ export function commonPrefix (strings) {
  *
  * 取 0.75 的依据（2026.11.26 实测素材 `2026.10.13 - 19.52.39.02`）：
  * 同一条击杀行被 OCR 成 `比奇堡恶霸鱼being` / `比奇堡恶霸雷鱼6being` / `比奇堡恶霸鱼5being`，
- * 真正的前缀 `比奇堡恶霸鱼` 只被 7/9 个不同文本支持，而截短的 `比奇堡恶霸` 是 9/9。
- * 只看「支持度最高」会选中截短的那个，把 ID 少认一个字，进而把「雷鱼6being」当成受害者，
- * 多算出一条击杀。0.75 能让 3/4、4/5、7/9 这种「少数变体」升级成更长前缀，同时挡住
- * 「某个受害者占了绝大多数」的候选（2/3 = 0.67 < 0.75 不会被当成 ID 的一部分）。
+ * 真正的前缀 `比奇堡恶霸鱼` 只被少数文本支持，而截短的 `比奇堡恶霸` 是全部。
+ * 只看「支持度最高」会选中截短的那个，把 ID 少认一个字，进而把「雷鱼6being」当成受害者。
  */
 export const ID_SUPPORT_RATIO = 0.75
 
-function bestPrefixFor (distinct, minSamples) {
+/**
+ * 同一条文本在素材里出现很多帧是常态（一行 killfeed 停留 4–5s、2fps 采到 8–10 次）。
+ * 权重封顶到 2：既让「停留久的写法」压过只出现一帧的噪声变体，又不至于让一条行
+ * 单凭帧数压过其它所有证据（这正是上一版按时间窗聚合想解决的问题，但按时间窗会把
+ * 连续出现的多杀聚成一个窗口，见 P1-4）。
+ */
+const MAX_TEXT_WEIGHT = 2
+
+/**
+ * 判断某个候选前缀是不是「把受害者名吃进了 ID」。
+ *
+ * 支持者去掉前缀后应当剩下「受害者」。OCR 噪声尾巴的形态是「纯数字」或「1 个汉字 + 数字」
+ * （`乐邦詹士雷鱼1/2/3` 的 `1/2/3`、`ToneAim贤者1/2` 的 `者1/者2`），而真实受害者名至少 2 个
+ * 字符、且要么不含数字，要么长度 ≥3（`贤者`、`雷兹`、`Mete0r4`、`being`）。
+ *
+ * 至少要 2 条像样的余串：只有一个「受害者」的候选更可能是同一行被读成了不同写法。
+ */
+function looksLikeVictimTail (distinct, prefix) {
+  const tails = []
+  for (const s of distinct) {
+    if (!s.startsWith(prefix)) continue
+    const tail = s.slice(prefix.length)
+    if (tail) tails.push(tail)
+  }
+  const victimLike = tails.filter(t => (t.length >= 2 && !/[0-9]/.test(t)) || t.length >= 3)
+  return victimLike.length >= 2
+}
+
+function bestPrefixFor (distinct, weights, minSamples) {
   if (distinct.length < minSamples) return null
   /** @type {Map<string, number>} */
   const candidates = new Map()
+  // 候选 = 所有两两公共前缀及其**所有前缀**：只取「公共前缀」本身会漏掉更短的干净 ID，
+  // 例如 `ToneAim贤者1/2` 这一对只能生成 `ToneAim贤者`，而真正的 ID 是它的前缀 `ToneAim`。
   for (const a of distinct) {
     for (const b of distinct) {
       if (a === b) continue
       const p = commonPrefix([a, b])
-      if (p.length < 2 || candidates.has(p)) continue
-      const support = distinct.filter(s => s.startsWith(p)).length
-      // 前缀不能等于「支持它的某条文本」：那说明这段公共部分把受害者也吃进去了。
-      // 注意只能看支持者，无关的等长离群点不该否决（例如前缀 4 字，另有 4 字的误检行）。
-      if (distinct.some(s => s.startsWith(p) && s.length === p.length)) continue
-      candidates.set(p, support)
+      for (let len = 2; len <= p.length; len++) {
+        const prefix = p.slice(0, len)
+        if (!candidates.has(prefix)) candidates.set(prefix, -1)
+      }
     }
+  }
+  for (const prefix of [...candidates.keys()]) {
+    // 前缀不能等于「支持它的某条文本」：那说明这段公共部分把受害者也吃进去了。
+    // 注意只能看支持者，无关的等长离群点不该否决（例如前缀 4 字，另有 4 字的误检行）。
+    if (distinct.some(s => s.startsWith(prefix) && s.length === prefix.length)) {
+      candidates.delete(prefix)
+      continue
+    }
+    // 余串全是很短的尾巴 → 前缀吃进了受害者，不参与竞选（P1-2 / P1-3 的护栏）。
+    if (!looksLikeVictimTail(distinct, prefix)) {
+      candidates.delete(prefix)
+      continue
+    }
+    let support = 0
+    for (const s of distinct) if (s.startsWith(prefix)) support += weights.get(s) ?? 1
+    candidates.set(prefix, support)
   }
   if (candidates.size === 0) return null
 
@@ -243,30 +285,50 @@ function bestPrefixFor (distinct, minSamples) {
  * 从「行首带黄框」的文本里推断本机 ID。纯函数，便于测试。
  *
  * 不用「全体候选的公共前缀」：只要混进一条误检（个别素材里会有黄值很高的非本机行），
- * 公共前缀就会被拉短到 1 个字符。改为「取支持度最高的公共前缀」——两两取最长公共前缀，
+ * 公共前缀就会被拉短到 1 个字符。改为「支持度最高的公共前缀」——两两取最长公共前缀，
  * 再用它去统计有多少候选支持，离群点自然被稀释掉。
+ *
+ * 支持度按「同一条文本出现次数，封顶 2」加权：停留久的行更可信，但不会一条压过所有。
  *
  * 同时兼容中/英文 ID：分别在「仅去空白标点（保留拉丁字母）」和「剥掉开头非汉字图标噪声」
  * 两套候选上算支持度，择优返回；支持度相同时优先保留未剥前缀的结果，避免英文 ID 杀中文对手时被剥空。
  *
- * @param {string[]} texts
+ * @param {string[]} texts  允许重复（同一行多帧）
  * @param {{minSamples?:number}} [options]
  * @returns {string|null}
  */
 export function localIdFromTexts (texts, { minSamples = 2 } = {}) {
   const list = texts ?? []
-  const rawDistinct = [...new Set(list.map(t => String(t ?? '').replace(NOISE, '')).filter(Boolean))]
-  const cjkDistinct = [...new Set(rawDistinct.map(t => t.replace(LEADING_NON_CJK, '')).filter(Boolean))]
-  const rawBest = bestPrefixFor(rawDistinct, minSamples)
-  const cjkBest = bestPrefixFor(cjkDistinct, minSamples)
+  /** @type {Map<string, number>} */
+  const rawCounts = new Map()
+  for (const t of list) {
+    const s = String(t ?? '').replace(NOISE, '')
+    if (!s) continue
+    rawCounts.set(s, (rawCounts.get(s) ?? 0) + 1)
+  }
+  const rawDistinct = [...rawCounts.keys()]
+  const rawWeights = new Map(rawDistinct.map(s => [s, Math.min(rawCounts.get(s), MAX_TEXT_WEIGHT)]))
+
+  // cjk 侧剥掉开头的非汉字噪声，剥完相同的文本要合并权重
+  /** @type {Map<string, number>} */
+  const cjkWeights = new Map()
+  for (const s of rawDistinct) {
+    const cjk = s.replace(LEADING_NON_CJK, '')
+    if (!cjk) continue
+    cjkWeights.set(cjk, (cjkWeights.get(cjk) ?? 0) + (rawWeights.get(s) ?? 1))
+  }
+  const cjkDistinct = [...cjkWeights.keys()]
+
+  const rawBest = bestPrefixFor(rawDistinct, rawWeights, minSamples)
+  const cjkBest = bestPrefixFor(cjkDistinct, cjkWeights, minSamples)
   if (!rawBest) return cjkBest ? cjkBest.id : null
   if (!cjkBest) return rawBest.id
   if (cjkBest.support > rawBest.support) return cjkBest.id
   if (cjkBest.support < rawBest.support) return rawBest.id
   // 支持度打平：如果 raw 前缀正好是「cjk 前缀 + 前面的非汉字噪声」，说明噪声被所有样本
   // 一致地误读进了开头（例如同一个武器图标每次都被读成 `IV`），取 cjk 才拿得到干净 ID。
-  // 英文 ID（`ToneAim`）那条路径不会命中：它的 cjk 一侧要么为空，要么剥出的是受害者名，
-  // 不可能构成 raw 的真后缀 —— 所以 BUGS #1 修的「英文 ID 不被剥成受害者名」不受影响。
+  // 英文 ID（`ToneAim`）不会被这条误伤：它要求 raw 前缀以「非汉字噪声 + cjk 前缀」结尾，
+  // 而英文 ID 的 cjk 一侧剥出的是受害者名，长度与支持度都对不上。
   if (rawBest.id !== cjkBest.id &&
       rawBest.id.endsWith(cjkBest.id) &&
       rawBest.id.length > cjkBest.id.length &&
@@ -283,61 +345,13 @@ export function localIdFromTexts (texts, { minSamples = 2 } = {}) {
  * @param {(path:string)=>number} markerOf  行首淡黄占比（0-100）
  * @param {{minScore?:number,minSamples?:number}} [options]
  */
-/**
- * 把「行首带黄框」的行按时间聚成「一次击杀」的窗口，每个窗口只投一票。
- *
- * 一行 killfeed 会在一段停留时间里被 8–10 帧重复采到；如果按帧投票，停留久的行就会
- * 把 ID 的公共前缀投偏，也会让「同一个受害者占多数」盖过「不同受害者各一次」这个更重要的
- * 证据。这里按 `gap`（默认 1.5s，小于一次停留的漏采空档）切窗口，每个窗口取 OCR 分数最高的
- * 那条文本（并列取更长的那条，避免把名字截短）。
- *
- * @param {Array<{t:number,text:string,path:string,score?:number}>} rows
- * @param {(path:string)=>number} markerOf
- * @param {{minScore?:number,gap?:number}} [options]
- * @returns {string[]} 每个窗口一条文本
- */
-export function selfTextsPerOccurrence (rows, markerOf, { minScore = 3.0, gap = 1.5 } = {}) {
-  const picked = []
+export function autoLocalId (rows, markerOf, { minScore = 3.0, minSamples = 2 } = {}) {
+  const texts = []
   for (const r of rows ?? []) {
     if (!r.text || !r.path) continue
     if (markerOf(r.path) < minScore) continue
-    picked.push(r)
+    texts.push(r.text)
   }
-  picked.sort((a, b) => a.t - b.t)
-
-  const windows = []
-  let current = null
-  for (const r of picked) {
-    if (current && r.t - current.lastT <= gap) {
-      current.lastT = r.t
-      current.rows.push(r)
-    } else {
-      current = { lastT: r.t, rows: [r] }
-      windows.push(current)
-    }
-  }
-
-  return windows.map((w) => {
-    let best = w.rows[0]
-    for (const r of w.rows) {
-      const score = Number(r.score ?? 0)
-      const bestScore = Number(best.score ?? 0)
-      if (score > bestScore + 1e-9) best = r
-      else if (Math.abs(score - bestScore) <= 1e-9 && String(r.text).length > String(best.text).length) best = r
-    }
-    return best.text
-  })
-}
-
-/**
- * 收集「行首黄框」的行，再推断本机 ID；样本不足或前缀不可信时返回 null。
- *
- * @param {Array<{t:number,text:string,path:string,score?:number}>} rows
- * @param {(path:string)=>number} markerOf  行首淡黄占比（0-100）
- * @param {{minScore?:number,minSamples?:number}} [options]
- */
-export function autoLocalId (rows, markerOf, { minScore = 3.0, minSamples = 2 } = {}) {
-  const texts = selfTextsPerOccurrence(rows, markerOf, { minScore })
   return localIdFromTexts(texts, { minSamples })
 }
 

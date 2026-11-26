@@ -1888,14 +1888,14 @@ window.__ModuleLoader__.load({
       const step = (key, delta) => {
         const current = toNumber(draft[key])
         const base = Number.isFinite(current) ? current : (key === 'pre' ? 3.5 : 1.5)
-        const next = clamp(Math.round((base + delta) * 2) / 2, 0.5, 10)
+        const next = clamp(Math.round((base + delta) * 2) / 2, 0, 10)
         set(key, next.toFixed(1))
       }
 
       const commit = (key) => {
         const current = toNumber(draft[key])
         if (!Number.isFinite(current)) return
-        set(key, String(clamp(Math.round(current * 10) / 10, 0.5, 10)))
+        set(key, String(clamp(Math.round(current * 10) / 10, 0, 10)))
       }
 
       const usePreset = (preset) => {
@@ -1928,8 +1928,8 @@ window.__ModuleLoader__.load({
         (straySource ? { path: straySource, name: `${basename(straySource)}${t('io.stray')}`, sizeMb: null } : null) ||
         pendingSource
       const sliderStyle = (value, colorVar) => {
-        const safe = clamp(Number.isFinite(value) ? value : 0.5, 0.5, 10)
-        const fill = ((safe - 0.5) / 9.5) * 100
+        const safe = clamp(Number.isFinite(value) ? value : 0, 0, 10)
+        const fill = (safe / 10) * 100
         return { background: `linear-gradient(90deg, var(${colorVar}) 0%, var(${colorVar}) ${fill}%, var(--ar-line) ${fill}%, var(--ar-line) 100%)` }
       }
       const rangeLabel = (value) => (Number.isFinite(value) ? value.toFixed(1) : '—')
@@ -2165,7 +2165,7 @@ window.__ModuleLoader__.load({
             h('div', { className: `ar-num ${isPre ? 'is-pre' : 'is-post'}` },
               h('input', {
                 type: 'number',
-                min: 0.5,
+                min: 0,
                 max: 10,
                 step: 0.5,
                 value: draft[key],
@@ -2179,7 +2179,7 @@ window.__ModuleLoader__.load({
           ),
           h('input', {
             type: 'range',
-            min: 0.5,
+            min: 0,
             max: 10,
             step: 0.5,
             value: safeValue,

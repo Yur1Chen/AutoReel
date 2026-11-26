@@ -154,7 +154,7 @@ ffmpeg 9.0 已移除 `-filter_complex_script`，须用 `-/filter_complex <file>`
 | **`-hwaccel cuda` + `-skip_frame nokey`** | — | **1.29s** |
 
 原因：整片硬解要把每一帧 1440p 从显存拷回内存（滤镜链在 CPU 侧），7200 帧的拷贝开销
-超过软解本身；只有「每 0.5s 才要一帧」时硬解才有优势。所以 `--hwaccel` 默认 **off**，
+超过软解本身；只有「每 0.5s 才要一帧」时硬解才有优势。所以 `--hwaccel` 默认 **auto 但只在 keyframe 档生效**，
 只在 `--extract keyframe` 里自动生效。
 
 ### 关键帧抽帧（`--extract keyframe`）：快 7×，但会改结果

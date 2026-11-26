@@ -151,6 +151,10 @@ const idCases = [
   { name: '噪声一致时也要剥干净（平票取 cjk）', texts: ['IV 比奇堡恶霸鱼being', 'IV 比奇堡恶霸鱼艾斯卡诺', 'IV 比奇堡恶霸鱼搞事早把爱玩机瞄'], expect: '比奇堡恶霸鱼' },
   { name: '少数变体不该把 ID 截短（支持度 3/4）', texts: ['乐邦詹士Mete0r4', '乐邦詹士困了又困', '乐邦詹士雨滴小熊', '乐邦詹土贤者'], expect: '乐邦詹士' },
   { name: '某受害者占多数也不能并进 ID', texts: ['乐邦詹士雷鱼1', '乐邦詹士雷鱼2', '乐邦詹士小雨'], expect: '乐邦詹士' },
+  { name: '3/4 同一受害者也不能并进 ID', texts: ['乐邦詹士雷鱼1', '乐邦詹士雷鱼2', '乐邦詹士雷鱼3', '乐邦詹士小雨'], expect: '乐邦詹士' },
+  { name: '英文 ID + 同一中文受害者', texts: ['ToneAim贤者1', 'ToneAim贤者2'], expect: 'ToneAim' },
+  { name: '两次同受害者（中文 ID）', texts: ['乐邦詹士贤者1', '乐邦詹士贤者2'], expect: '乐邦詹士' },
+  { name: '同一行多个变体只算少数（10.13 形状）', texts: ['比奇堡恶霸鱼being', '比奇堡恶霸雷鱼6being', '比奇堡恶霸鱼5being', '比奇堡恶霸鱼艾斯卡诺', '比奇堡恶霸鱼总是泪萌萌', '比奇堡恶霸鱼搞事早把爱玩机瞄', '比奇堡恶霸鱼原神转瓦偏运动'], expect: '比奇堡恶霸鱼' },
   { name: '只有一个样本 → 不可信', texts: ['乐邦詹士Mete0r4'], expect: null },
   { name: '两条完全相同 → 不可信', texts: ['乐邦詹士Mete0r4', '乐邦詹士Mete0r4'], expect: null },
   { name: '受害者同名导致前缀吃进受害者 → 拒绝', texts: ['乐邦詹士abc', '乐邦詹士abc'], expect: null },
@@ -166,19 +170,15 @@ for (const c of idCases) {
 }
 console.log()
 
-// ── autoLocalId：同一次击杀的多帧只投一票 ───────────────────────────
+// ── autoLocalId：多帧重复只增加权重、不会把连续多杀并成一个窗口 ──────
 {
-  const rows = [
-    { t: 10, text: '乐邦詹士雷鱼6', path: 'a', score: 0.91 },
-    { t: 10.5, text: '乐邦詹士being', path: 'b', score: 0.99 },
-    { t: 11, text: '乐邦詹士being', path: 'c', score: 0.99 },
-    { t: 30, text: '乐邦詹士小雨', path: 'd', score: 0.99 },
-    { t: 60, text: '乐邦詹士心碎', path: 'e', score: 0.99 }
-  ]
+  const rows = []
+  for (let i = 0; i < 10; i++) rows.push({ t: 10 + i * 0.5, text: '乐邦詹士雷兹', path: `a${i}`, score: 1 })
+  for (let i = 0; i < 10; i++) rows.push({ t: 11 + i * 0.5, text: '乐邦詹士贤者', path: `b${i}`, score: 1 })
   const got = autoLocalId(rows, () => 10)
   const ok = got === '乐邦詹士'
   if (!ok) failed++
-  console.log(`${ok ? '[PASS]' : '[FAIL]'}  ${'同一次击杀的多帧只投一票'.padEnd(30)} 期望 乐邦詹士 实得 ${got ?? '(拒绝)'}`)
+  console.log(`${ok ? '[PASS]' : '[FAIL]'}  ${'三连杀（间隔 1s）仍能推 ID'.padEnd(30)} 期望 乐邦詹士 实得 ${got ?? '(拒绝)'}`)
   // 金框不可用的行不参与投票
   const got2 = autoLocalId(rows.map(r => ({ ...r, path: 'x' })), () => 0)
   const ok2 = got2 === null
@@ -250,6 +250,6 @@ if (failed > 0) {
   console.log(`失败 ${failed} 项`)
   process.exit(1)
 } else {
-  console.log(`全部通过（事件 ${killCases.length} + 匹配 ${matchCases.length} + 金框 ${markerCases.length + channelCases.length} + 变体 ${variantCases.length} + ID 推断 ${idCases.length} + ID 聚合 2 + 分段 ${segCases.length} + 取整/ROI ${ratioCases.length + roiCases.length}）`)
+  console.log(`全部通过（事件 ${killCases.length} + 匹配 ${matchCases.length} + 金框 ${markerCases.length + channelCases.length} + 变体 ${variantCases.length} + ID 推断 ${idCases.length} + autoLocalId 2 + 分段 ${segCases.length} + 取整/ROI ${ratioCases.length + roiCases.length}）`)
 }
 

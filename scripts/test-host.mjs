@@ -35,11 +35,37 @@ const ctx = {
   },
   effect (fn) { const disposer = fn(); if (typeof disposer === 'function') disposers.push(disposer); return disposer },
   tools: { register () { return () => {} } },
+  // 刻意不提供 getOrigin()：模拟「宿主没有声明 origin」的路径，此时只认回环 Host
   webServer: { register (route) { routes.push(route); return () => {} } },
   clientModules: { graph () { return { rev: 'test', entries: [] } } }
 }
 
 apply(ctx, { replaysDir, outputDir })
+
+// 另起一个「宿主声明了 origin」的实例，用来验证 DNS rebinding 防线（P1-1）
+const declaredRoutes = []
+const declaredCtx = {
+  get: ctx.get,
+  effect: ctx.effect,
+  tools: ctx.tools,
+  clientModules: ctx.clientModules,
+  webServer: {
+    getOrigin: () => `http://${HOST}`,
+    register (route) { declaredRoutes.push(route); return () => {} }
+  }
+}
+apply(declaredCtx, { replaysDir, outputDir })
+
+// allowFileOrigin=true 的实例：Origin: null 是否放行
+const fileOriginRoutes = []
+const fileOriginCtx = {
+  get: ctx.get,
+  effect: ctx.effect,
+  tools: ctx.tools,
+  clientModules: ctx.clientModules,
+  webServer: { getOrigin: () => `http://${HOST}`, register (route) { fileOriginRoutes.push(route); return () => {} } }
+}
+apply(fileOriginCtx, { replaysDir, outputDir, allowFileOrigin: true })
 
 const routeOf = (p) => routes.find((r) => r.path === p)
 assert.ok(routeOf('/autoreel/api/settings'), 'settings 路由未注册')
@@ -47,8 +73,8 @@ assert.ok(routeOf('/autoreel/api/cut'), 'cut 路由未注册')
 
 const HOST = '127.0.0.1:64040'
 
-async function call (routePath, { method = 'GET', url = routePath, body, headers = {} } = {}) {
-  const route = routeOf(routePath)
+async function call (routePath, { method = 'GET', url = routePath, body, headers = {}, routeList = routes } = {}) {
+  const route = routeList.find((r) => r.path === routePath)
   const payload = body === undefined ? null : Buffer.from(JSON.stringify(body), 'utf8')
   const req = {
     method,
@@ -261,7 +287,9 @@ res = await call('/autoreel/api/library')
 const stale = res.json.items.find((i) => i.stem === '2026.11.22 - 13.00.00.00')
 assert.ok(stale, '侧车过期的成片仍应出现在作品库')
 assert.notEqual(stale.resolution, '4K')
-console.log('[PASS] 侧车与文件大小对不上时不照信侧车')
+assert.equal(stale.kills, null, '侧车过期时杀数也不能照用')
+assert.equal(stale.tier, null, '侧车过期时 tier 也不能照用')
+console.log('[PASS] 侧车与文件大小对不上时元数据和杀数都不照信')
 
 // 10. 路由来源校验：跨站 Origin 被拒，同源放行
 res = await call('/autoreel/api/settings', { headers: { origin: 'https://evil.example' } })
@@ -279,6 +307,33 @@ res = await call('/autoreel/api/settings', {
 })
 assert.equal(res.status, 415)
 console.log('[PASS] text/plain 的 POST 返回 415')
+
+// 12. DNS rebinding：宿主声明了 origin 时，Origin/Host 自洽的 evil 域名也必须被拒
+res = await call('/autoreel/api/settings', {
+  routeList: declaredRoutes,
+  headers: { origin: 'http://evil.example:53145', host: 'evil.example:53145' }
+})
+assert.equal(res.status, 403)
+res = await call('/autoreel/api/settings', { routeList: declaredRoutes, headers: { origin: `http://${HOST}` } })
+assert.equal(res.status, 200)
+console.log('[PASS] 声明 origin 时拒绝 rebinding 形状、同源放行')
+
+// 13. 没有声明 origin 时，非回环 Host 的「自洽 Origin」也要拒
+res = await call('/autoreel/api/settings', {
+  headers: { origin: 'http://evil.example:64040', host: 'evil.example:64040' }
+})
+assert.equal(res.status, 403)
+console.log('[PASS] 未声明 origin 时非回环 Host 被拒')
+
+// 14. allowFileOrigin：Origin: null 放行，但明确 cross-site 的 sandboxed iframe 拒掉
+res = await call('/autoreel/api/settings', { routeList: fileOriginRoutes, headers: { origin: 'null' } })
+assert.equal(res.status, 200)
+res = await call('/autoreel/api/settings', {
+  routeList: fileOriginRoutes,
+  headers: { origin: 'null', 'sec-fetch-site': 'cross-site' }
+})
+assert.equal(res.status, 403)
+console.log('[PASS] allowFileOrigin：null 放行、cross-site 拒绝')
 
 for (const dispose of disposers) dispose()
 fs.rmSync(sandbox, { recursive: true, force: true })

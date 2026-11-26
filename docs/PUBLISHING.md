@@ -40,7 +40,7 @@
 | [`third_party/tack-core`](../third_party/tack-core) | 3 行 `lib.rs` + 原样 `punct.rs`（491 行 / 19 KB）。`tack-ocr` 只用到 `tack_core::punct` 的 6 个函数，整包 23.7k 行的其余模块与 OCR 无关，没有搬；crate 名不变，`tack-ocr` 里的调用一行没改 |
 | 许可 | `third_party/LICENSE-MIT`、`third_party/LICENSE-APACHE`（Tack 是 MIT OR Apache-2.0 双许可） |
 | 构建 | `cargo build --release --offline` 通过，**1m43s** |
-| 端到端 | 89 MB 素材 → 3 杀 / 2 段 / 14.2 MB，成片 SHA256 `AA683EAD…`，与 [金样](parity-report.json) **逐字节一致** |
+| 端到端 | 89 MB 素材 → 3 杀 / 2 段 / 14.2 MB，成片 SHA256 与 [金样](parity-report.json) **逐字节一致**（当前值见报告里 23.18.37.03 那一条） |
 | 代价 | 仓库多约 200 KB / 5.3k 行；上游改动要手动同步（步骤见 [third_party/README.md](../third_party/README.md)） |
 
 没选的三个：A（开源 Tack）等 Tack 做完再说；C（只发预编译）不再需要；D（重写 OCR）3–5 天不划算。
@@ -70,7 +70,7 @@ tack-core = { git = "https://github.com/Yur1Chen/Tack", rev = "<同一个提交>
 | `plugin/index.js` | 去掉了指向作者机器的回落（`<repo>/../Tack/...`），只认配置 `modelsDir` / 环境变量 / 包内 `models/` |
 | 文档 | README 用法一节说明"先设 `TACK_OCR_MODELS`"；DETAIL 的依赖表同步 |
 
-验证（同一条 89 MB 素材，成片要与金样 `AA683EAD…` 一致）：
+验证（同一条 89 MB 素材，成片要与 [金样](parity-report.json) 里 23.18.37.03 那条的 SHA256 一致）：
 
 - `kfocr` 不带模型：报 `找不到 OCR 模型目录…`，退出码 2；`--models D:\nope`：报"目录不存在"；
 - `highlight.mjs` 不传模型：报错退出 1；用环境变量：3 杀 / 2 段 / SHA256 与金样一致；

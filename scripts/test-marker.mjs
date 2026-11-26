@@ -41,8 +41,13 @@ const { stdout: jsOut } = await runProcess(ocrExe, ['--quiet', '--marker', '0.5'
 const jsScores = new Map()
 for (const line of jsOut.split(/\r?\n/)) {
   if (!line.startsWith('M\t')) continue
-  const [, file, score] = line.split('\t')
-  jsScores.set(file, Number(score))
+  // M 行格式：M<TAB>分值<TAB>路径（路径允许含 TAB，所以只切前两段）
+  const rest = line.slice(2)
+  const tab = rest.indexOf('\t')
+  if (tab <= 0) continue
+  const score = Number(rest.slice(0, tab))
+  const file = rest.slice(tab + 1)
+  if (file && Number.isFinite(score)) jsScores.set(file, score)
 }
 
 const { stdout: psOut } = await runProcess('pwsh', [

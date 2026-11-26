@@ -665,7 +665,8 @@ export function apply (ctx, config) {
 
   // ── 路由 ────────────────────────────────────────────────────
   // 路由只服务本机页面（docs/PLUGIN-PLAN.md 「路由只服务本机：校验 Origin/Host」）：
-  //   1. 带 Origin 的请求必须与本服务同源；Host 必须是回环地址（防 DNS rebinding）；
+  //   1. 带 Origin 的请求必须等于宿主声明的 origin（`ctx.webServer.getOrigin()`）；
+  //      宿主没声明时退回「Origin 与 Host 自洽 + Host 是回环」，绝不采信请求自带的 Host；
   //   2. 会改状态的方法要求 application/json —— 跨站的表单/纯文本 POST 连 preflight 都过不了；
   //   3. 只有通过校验才回填 Access-Control-Allow-Origin，不再无脑放开 `*`。
   const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\]|\[::ffff:127\.0\.0\.1\])(:\d+)?$/i
@@ -679,30 +680,54 @@ export function apply (ctx, config) {
     }
   }
 
+  /** 只取 URL 的 host 部分，用于把「声明的 origin」折算成允许的 Host。 */
+  const hostOf = (url) => {
+    try {
+      return new URL(url).host
+    } catch {
+      return null
+    }
+  }
+
+  const deny = (res, status, text) => {
+    sendText(res, status, text)
+    return false
+  }
+
   const allowRequest = (req, res) => {
     const headers = req.headers || {}
     const origin = headers.origin
+    const declared = declaredOrigin()
+    const host = String(headers.host || '')
+
     if (origin !== undefined) {
-      const declared = declaredOrigin()
-      const host = String(headers.host || '')
-      const proto = req.socket && req.socket.encrypted ? 'https' : 'http'
-      // 宿主声明了自己的 origin 就以它为准，同时也接受「Origin 与 Host 自洽」的同源请求
-      // （本地端口/别名不同写法时两边可能不完全一致）。
-      const allowed = new Set([
-        declared,
-        host ? `${proto}://${host}` : null,
-        cfg.allowFileOrigin === true ? 'null' : null
-      ].filter(Boolean))
-      if (!allowed.has(origin)) {
-        sendText(res, 403, 'forbidden origin')
-        return false
+      if (origin === 'null') {
+        // file:// 页面与 sandboxed iframe 都是 Origin: null；只有显式配置才放行，
+        // 且拒绝明确标记为跨站的请求（sandboxed iframe 会带 cross-site）。
+        if (cfg.allowFileOrigin !== true) return deny(res, 403, 'forbidden origin')
+        if (String(headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') {
+          return deny(res, 403, 'forbidden origin')
+        }
+      } else if (declared) {
+        // 宿主声明了 origin：只认它，不接受「Origin 与 Host 自洽」这种可以由攻击者构造的组合。
+        if (origin !== declared) return deny(res, 403, 'forbidden origin')
+      } else {
+        // 宿主没声明 origin（某些嵌入形态）：退回同源判断，且 Host 必须是回环。
+        const proto = req.socket && req.socket.encrypted ? 'https' : 'http'
+        if (!host || origin !== `${proto}://${host}` || !LOOPBACK_HOST.test(host)) {
+          return deny(res, 403, 'forbidden origin')
+        }
       }
-      // 宿主没有声明自己的 origin 时，只认回环 Host：否则 evil.com 解析到 127.0.0.1
-      // 也能让自己的 Origin 与 Host 自洽，从而绕过同源检查（DNS rebinding）。
-      if (!declared && origin !== 'null' && !LOOPBACK_HOST.test(host)) {
-        sendText(res, 403, 'forbidden host')
-        return false
-      }
+
+      // Host 校验：宿主声明了 origin 时，Host 必须就是它的 host；否则必须是回环。
+      // 这一步专门挡 DNS rebinding：evil.example 解析到 127.0.0.1 时 Host 是 evil.example，
+      // 不在允许集合里，即使 Origin 与它自洽也进不来。
+      const declaredHost = declared ? hostOf(declared) : null
+      const hostOk = declaredHost
+        ? host.toLowerCase() === declaredHost.toLowerCase()
+        : LOOPBACK_HOST.test(host)
+      if (!hostOk) return deny(res, 403, 'forbidden host')
+
       if (typeof res.setHeader === 'function') {
         res.setHeader('Access-Control-Allow-Origin', origin)
         res.setHeader('Vary', 'Origin')
