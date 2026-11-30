@@ -97,7 +97,7 @@ out/            成片（不入库）
 
 | 文档 | 内容 |
 |---|---|
-| [CHANGELOG.md](CHANGELOG.md) | 版本日志；0.3.0 的引擎收敛、海报墙改版与四路一致性复核 |
+| [CHANGELOG.md](CHANGELOG.md) | 版本日志；0.3.1 的文档翻新、0.3.0 的引擎收敛与四路一致性复核 |
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | 实测：端到端与分阶段耗时、抽帧/编码 A/B、批处理拐点、测量环境的坑 |
 | [docs/ENGINE-NOTES.md](docs/ENGINE-NOTES.md) | 本机 ID 推断、事件重建模型、修过的 bug、JS 移植的语义坑 |
 | [docs/PLUGIN-PLAN.md](docs/PLUGIN-PLAN.md) | 实现设计与契约：双半结构、路由、作业、0.3.0 的沿革 |

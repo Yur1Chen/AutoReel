@@ -193,7 +193,7 @@ window.__ModuleLoader__.load({
 `scripts/build-plugin.ps1` 把 `plugin/` 复制到 `dist/stage/package/`，把仓库 `scripts/` 复制成包内 `engine/`（只留
 `highlight.mjs` 与 `lib/{events,proc,roi,round}.mjs`）、`kfocr/target/release/kfocr.exe` 复制成 `bin/`、模型目录
 复制成 `models/`，重写 `package.json` 的 `version` / `files`（去掉 `private`），最后 `tar -czf` 出
-`dist/auto-reel-0.3.0.tgz`。`-NoModels` 打约 2 MB 的小包，对方得用 `modelsDir` 或 `TACK_OCR_MODELS` 自备模型。
+`dist/auto-reel-0.3.1.tgz`。`-NoModels` 打约 2 MB 的小包，对方得用 `modelsDir` 或 `TACK_OCR_MODELS` 自备模型。
 
 两种安装形态的差别只在 `resolveConfig()` 的第一段：
 

@@ -2,19 +2,26 @@
 
 版本号跟随插件包（`plugin/package.json`）；命令行引擎与 `kfocr` 随包一起发，不单独版本化。
 
-## 未发版 — 文档翻新与 version 修正（2026-11-30）
+## 0.3.1 — 2026-11-30
 
-- **文档整体翻新**：README、`plugin/docs/DETAIL.md`、`docs/BENCHMARKS.md`、`docs/ENGINE-NOTES.md`
-  按 0.3.0 的代码重写；`docs/PLUGIN-PLAN.md` 从 371 行的计划书压缩成 218 行的「当前实现说明」
-  （文件名保留，代码注释仍在引用）；`BUGS.md` 与 `TODO.md` 移到 `docs/history/` 并加了归档说明与索引。
+修 0.3.0 包里的版本号，顺手把整个仓库的文档翻新一遍。引擎与判定逻辑一行没改，成片口径与 0.3.0 相同。
+
+### 修复
+
+- **`/autoreel/api/health` 报旧版本号**：`plugin/index.js` 顶部原来有一份写死的 `VERSION` 常量，0.3.0
+  的包里还停在 `0.2.1`。现在改成运行时读 `plugin/package.json`，以后发版只改 package.json 一处。
+
+### 文档整体翻新
+
+- README、`plugin/docs/DETAIL.md`、`docs/BENCHMARKS.md`、`docs/ENGINE-NOTES.md` 按 0.3.0 的代码
+  重写；`docs/PLUGIN-PLAN.md` 从 371 行的计划书压缩成 218 行的「当前实现说明」（文件名保留，
+  代码注释仍在引用）；`BUGS.md` 与 `TODO.md` 移到 `docs/history/` 并加了归档说明与索引。
 - `SECURITY.md`、`THIRD_PARTY.md`、`docs/PUBLISHING.md`、`third_party/README.md`、
   `presentation/README.md` 同步 0.3.0 事实：PS 引擎下线、`docs/parity-report.json` 删除、
   Tack 快照行数改为实测值（5 个 `.rs`，3533 行 / 130 KB）。
 - 代码注释里残留的 PS 引擎说法（`highlight.mjs` / `events.mjs` / `replays.js` / `round.mjs` /
   `kfocr/src/main.rs`）一并清掉，只保留必要的「历史语义」说明。
-- **`/autoreel/api/health` 的 `version` 改成运行时读 `plugin/package.json`**：此前 `index.js` 顶部有
-  一份写死的 `VERSION` 常量，0.3.0 的包里还停在 `0.2.1`，健康检查报的是旧版本号。
-  这条要等下一个版本打了包才会进 tgz，已发布的 v0.3.0 不受影响。
+
 
 ## 0.3.0 — 2026-11-30
 

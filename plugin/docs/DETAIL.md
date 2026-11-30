@@ -1,6 +1,6 @@
 # AutoReel 插件实现细节
 
-给要改这个插件的人看：0.3.0 的实现事实，不是用法介绍。配置项、路由、默认值都能在 `plugin/`、`scripts/highlight.mjs` 与 `docs/BENCHMARKS.md` 里核对到。
+给要改这个插件的人看：0.3.1 的实现事实，不是用法介绍。配置项、路由、默认值都能在 `plugin/`、`scripts/highlight.mjs` 与 `docs/BENCHMARKS.md` 里核对到。
 
 ## 插件组成
 
