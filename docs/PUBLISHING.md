@@ -197,6 +197,12 @@ gh release create v0.3.2 dist\auto-reel-0.3.2.tgz dist\auto-reel.tgz `
 仓库里的 `plugin/` 被清空（11 个文件全没），`git restore -- plugin` 才恢复。
 换装前先 `git status` 确认干净（或备份），或者在换装前先 `remove_bundle`。
 
+**受限沙箱里 `git push` 需要一次完全权限。** 2026-12-01 实测：默认沙箱下 `git push` 报
+`schannel: AcquireCredentialsHandle failed: SEC_E_NO_CREDENTIALS`（拿不到 Windows 凭据存储），
+换 `http.sslBackend=openssl` 后卡在证书校验，改用 `credential.helper` 又因为 `sh.exe` 起不来
+（`couldn't create signal pipe, Win32 error 5`）落回交互式提示；同一条命令加完全权限即成功。
+推完记得确认 `git ls-remote --tags origin` 能看到新标签。
+
 ### 开发期：用源码目录（link）调试
 
 不想每改一行就打一次包时，让 profile 直接指向仓库里的 `plugin/`
@@ -240,6 +246,8 @@ plugin_manager  install_bundle  D:\AIworks\AutoReel\plugin
   结尾才算 tarball，**GitHub 的源码归档 `archive/refs/tags/*.tar.gz` 不算**（里面没有插件包的 `package.json` 结构）。
 - 安装时会读 `engines.dsh` 校验 DSH 版本；git/tarball 装完才检查，装的包必须自己声明 `dsh.bundle.patch`；
   git spec 的固定形式是 `#<40 位提交>&path:/子目录`，且提交必须在远端存在。
+- 2026-12-01 核对：`gh release view v0.3.2` 的两个资产 `auto-reel-0.3.2.tgz` 与 `auto-reel.tgz`
+  字节数相同（28,416,891），`digest` 均为 `sha256:28782bc798e1aa921384a06137f056ef27d3c0c6d888e5be5b641873f2d14160`。
 - 2026-12-01 核对：`v0.3.2` 的打包冒烟改用「解包后直接跑包内引擎」——`dist/auto-reel-0.3.2.tgz`
   里的 `engine/` + `bin/kfocr.exe` + `models/` 对 2026.11.30 素材跑出 5 杀 / 5 段 / 25.02s，
   成片 SHA-256 `8DC3DE69…`，与仓库 CLI 及插件工具链路逐字节一致。
