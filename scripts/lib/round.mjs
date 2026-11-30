@@ -1,9 +1,9 @@
 /**
- * PowerShell `[math]::Round` 的等价实现：.5 进偶数（banker's rounding），
- * 不是 JS 的 Math.round（.5 一律进位）。§11.3 点名的坑。
+ * 与 PowerShell `[math]::Round` 相同的取整语义：.5 进偶数（banker's rounding），
+ * 不是 JS 的 Math.round（.5 一律进位）。历史成片的 kills.json 就是按这套语义出的数。
  *
- * 真要命的是 ROI 换算：1080p 下 `230 * 0.75 = 172.5`，PS 得 172、JS 的 Math.round 得 173，
- * 槽位差 1px 会让两个引擎的 OCR 输入不同，金样比对直接报出来。
+ * 真要命的是 ROI 换算：1080p 下 `230 * 0.75 = 172.5`，银行家舍入得 172、Math.round 得 173，
+ * 槽位差 1px 会让 OCR 输入跟着变，判定与成片也就不再可复现。
  *
  * @param {number} value
  * @param {number} [digits]

@@ -1,23 +1,23 @@
 #!/usr/bin/env node
 /**
- * scripts/highlight.mjs —— scripts/highlight.ps1 的 JS 版（引擎 JS 化，docs/PLUGIN-PLAN.md §11）。
+ * scripts/highlight.mjs —— AutoReel 唯一的引擎（0.3.0 起 PowerShell 版已删除，见 CHANGELOG.md）。
  *
  * 一步从 NVIDIA 即时回放剪出击杀集锦：抽帧 → OCR → 重建击杀事件 → 切片 → 拼接。
  *
  * 输出只保留成片：默认写到 out/<素材名>/highlight_reel.mp4，并在旁边留两份侧车文件——
- * kills.json（每杀的时间/受害者/段号、tier、本机 ID）与 poster.jpg（封面，取自场景切换帧）。
+ * kills.json（每杀的时间/受害者/段号、tier、本机 ID）与 poster.jpg（封面，取自最高连杀段的击杀瞬间）。
  * 作品库/海报墙只读这两份，不必重新分析成片。
  * 中间产物（抽帧、OCR 结果、切片）默认放在系统临时目录，跑完自动删除；
  * 需要复用或排查时加 --keep-work，并把 --work 指到一个想保留的目录。
  *
- * 判定逻辑全部在 scripts/lib/events.mjs（与 events.ps1 逐函数对应）；
- * 外部进程只有 ffmpeg / ffprobe / kfocr，参数与 PS 版逐条一致，所以成片应当逐字节一致。
+ * 判定逻辑全部在 scripts/lib/events.mjs（纯函数，可在 scripts/test-events.mjs 里合成用例覆盖）；
+ * 外部进程只有 ffmpeg / ffprobe / kfocr，调用的参数集中在本文件里，便于逐条核对。
  *
  * 用法：
  *   node scripts/highlight.mjs --source "<...>.DVR.mp4" --release
  *   node scripts/highlight.mjs --source ... --local-id 乐邦詹士 --release --machine
  *
- * 参数（对应 highlight.ps1 的 -Source / -LocalId / ...）：
+ * 参数：
  *   --source <文件>        源录像
  *   --local-id <id>        本机玩家 ID，默认 auto（行首黄框推断）
  *   --scan-fps <n>         扫描帧率，默认 2
@@ -41,7 +41,7 @@
  *   --hwaccel <off|auto|cuda|d3d11va> 硬解。默认 auto：只在 --extract keyframe 下探测
  *                              （那里硬解有 7× 收益）；full 模式即使 auto 也退回软解
  *                              （整片硬解更慢，且像素与软解不完全一致）
- *   --encoder <libx264|nvenc|auto> 切片编码器，默认 libx264（与 PS 引擎逐字节一致）；
+ *   --encoder <libx264|nvenc|auto> 切片编码器，默认 libx264（历史成片就是这一档，可逐字节复现）；
  *                              nvenc 快约 1.4×，但同画质文件大约 1.8×
  *   --fast-copy                切片走 -c copy 无损直剪（快到 0.2s，段落首尾对齐到关键帧，
  *                              间隔 0.5s 的素材误差 ≤0.5s）
@@ -616,7 +616,7 @@ async function main () {
   await fs.writeFile(listFile, '', 'utf8')
   const swCut = Date.now()
 
-  // 编码参数：libx264 是默认（与 PS 引擎逐字节一致）；nvenc 快一点但同画质文件更大。
+  // 编码参数：libx264 是默认档（成片与历史一致）；nvenc 快一点但同画质文件更大。
   // 两者都按「参数确定 + 失败回退 libx264」处理，避免某台机器没有 NVENC 时整条流水线挂掉。
   const encoderArgs = {
     libx264: ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p'],
@@ -858,4 +858,5 @@ main()
     process.exitCode = 1
   })
   .finally(() => cleanupCapture())
+
 

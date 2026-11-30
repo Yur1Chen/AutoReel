@@ -50,9 +50,8 @@ fn usage() {
 
 // 一行击杀条裁剪图里「行首淡黄像素」的占比（%）。
 //
-// 游戏用淡黄色画本机玩家的头像框：R/G 高、B 低、R≈G。和 PowerShell 版
-// Get-SelfMarkerScore 的采样与阈值逐条对齐（同样的步长 3、同样的 xMax 取整），
-// 这样两个引擎判出来的本机 ID 才可能一致。
+// 游戏用淡黄色画本机玩家的头像框：R/G 高、B 低、R≈G。采样与阈值固定在
+// 步长 3、xMax 取整这两条上（与历史成片一致），改它会让本机 ID 的判定跟着变。
 fn marker_score(img: &image::RgbaImage, fraction: f64, stride: u32) -> f64 {
     let x_max = (img.width() as f64 * fraction) as u32;
     let mut hit: u64 = 0;
@@ -531,3 +530,4 @@ fn main() {
         }
     }
 }
+

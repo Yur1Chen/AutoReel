@@ -1,7 +1,7 @@
 /**
  * 回放目录扫描与素材名归一化。
  *
- * 素材名规则沿用 scripts/highlight.ps1：去掉 "Valorant " 前缀与 ".DVR" 后缀，
+ * 素材名规则与引擎一致：去掉 "Valorant " 前缀与 ".DVR" 后缀，
  * 它同时是 out/<素材名>/ 的目录名，所以列表页和成片能一一对上。
  */
 import { readdir, stat } from 'node:fs/promises'
@@ -9,7 +9,7 @@ import path from 'node:path'
 
 const VIDEO_EXT = new Set(['.mp4', '.m4v', '.mov', '.mkv'])
 
-/** 与 highlight.ps1 的 $stem 保持一致。 */
+/** 与引擎的素材名规则保持一致（`out/<stem>/` 的目录名）。 */
 export function stemOf (filePath) {
   return path.basename(filePath).replace(/\.(mp4|m4v|mov|mkv)$/i, '').replace(/^Valorant\s+/, '').replace(/\.DVR$/i, '')
 }

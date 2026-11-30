@@ -1,8 +1,8 @@
 /**
- * scripts/test-events.mjs —— scripts/test-events.ps1 的 JS 版，用例一一对应。
+ * scripts/test-events.mjs —— 事件重建的合成用例（不依赖录像与 OCR，CI 里直接跑）。
  *
  * 现有素材里没有出现「复活后再杀」，所以必须用构造数据验证判定规则。
- * 迁移期两个引擎各跑一遍，输出应逐行一致（都全 PASS）。
+ * 每个用例都是「输入行 → 期望的击杀事件」，改判定逻辑时这里是第一道闸。
  *
  * 用法：node scripts/test-events.mjs
  */

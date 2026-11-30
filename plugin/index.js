@@ -20,7 +20,7 @@ import { buildLibrary, summarize } from './lib/library.js'
 // 「源码目录（link）」方式安装时，模块 URL 会落在 profile 的 junction 上
 // （...\.dsh\profiles\<p>\node_modules\@local\auto-reel）；不还原成真实目录的话，
 // HERE 下面的 engine/、bin/ 和 REPO 下面的 scripts/、kfocr/、out/ 全都找不到，
-// 插件会静默退化成 pwsh 引擎并报「OCR 可执行文件不存在」。
+// 插件会报「OCR 可执行文件不存在」。
 const HERE = (() => {
   const dir = path.dirname(fileURLToPath(import.meta.url))
   try {
@@ -31,7 +31,15 @@ const HERE = (() => {
 })()
 const REPO = path.resolve(HERE, '..')
 const REEL_NAME = 'highlight_reel.mp4'
-const VERSION = '0.2.1'
+// 版本号直接读 package.json：两处各写一份迟早对不上（0.3.0 就撞过一次，
+// /health 还在报旧版本号）。
+const VERSION = (() => {
+  try {
+    return JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
+  } catch {
+    return '0.0.0'
+  }
+})()
 // webServer 的 prefix 匹配是 `pathname === prefix || startsWith(prefix + '/')`，
 // 所以注册值不能带尾斜杠；拼 URL 时才加。
 const MEDIA_ROUTE = '/autoreel/media'
@@ -101,8 +109,8 @@ function resolveConfig (raw) {
     pre: numberInRange(c.pre, 0, 10, 3.5),
     post: numberInRange(c.post, 0, 10, 1.5),
     keepWork: c.keepWork === true,
-    // 速度开关（默认都是「与旧版一致」的那一档，只在配置里显式打开才换档）：
-    //   encoder=libx264 与 PS 引擎逐字节一致；nvenc 快约 10%，但同画质文件更大
+    // 速度开关（默认都是「与历史成片一致」的那一档，只在配置里显式打开才换档）：
+    //   encoder=libx264 是默认档（0.3.0 复核过成片逐字节可复现）；nvenc 快约 10%，但同画质文件更大
     //   fastCopy 走 -c copy 无损直剪，切片从 9s 掉到 0.6s，代价是段落对齐关键帧、体积约 2×
     //   extract=keyframe 只解关键帧（GOP 够密时快 7×），但取样帧可能差一个 GOP，判定会有出入
     encoder: pick(c.encoder, 'libx264'),
@@ -185,7 +193,7 @@ function validateSettings (next) {
  * 探测一个命令能不能跑。
  *
  * 用异步 execFile 而不是 execFileSync：/health 是未鉴权的 GET，同步探测会把整个宿主
- * 事件循环钉住（pwsh 冷启动/网络盘上最坏十几秒），而它只是诊断接口。
+ * 事件循环钉住（子进程冷启动、网络盘上最坏十几秒），而它只是诊断接口。
  */
 function probe (command, args, env) {
   return new Promise((resolve) => {
