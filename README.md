@@ -17,7 +17,7 @@
 - **分辨率自适应**：1080p / 2K / 4K / 21:9 / 16:10 同一套 ROI 规则，不用配参数；
 - **按屏幕占位重建 killfeed**：复活后再杀、跨回合重名、同屏多条都不会漏剪或重复剪；
 - **连杀并段 + 段间不重叠**：同一场交战只出一段，成片里不会出现同一行击杀条两次；
-- **默认不依赖 PowerShell**：JS 引擎编排，OCR 走自带的 `kfocr.exe`（Rust + rten）；
+- **只有一个 JS 引擎**：Node 编排，OCR 走自带的 `kfocr.exe`（Rust + rten），不需要 PowerShell；
 - **不做无用的 OCR**：空槽帧在推理前就被像素判据跳过，连续同帧直接复用上一次结果 ——
   720 帧里通常只有 ~160 帧真需要推理，OCR 从 32s 降到 3s，成片逐字节不变；
 - **四种入口**：对话工具 `auto_reel`、工具卡片、右侧栏面板、命令行。
@@ -44,7 +44,6 @@ https://github.com/Yur1Chen/AutoReel/releases/latest/download/auto-reel.tgz
 | DeepSeek Harness | 插件宿主 |
 | **ffmpeg 9** | `ffmpeg` / `ffprobe` 在 PATH 里；不随包分发，`winget install Gyan.FFmpeg` 即可 |
 | Node | 由 DSH 自带，不用另装 |
-| PowerShell 7 | 可选，只有 `engine: ps` 或 auto 回落时才用 |
 | OCR 模型 | 分发包自带 `models/`；用源码目录安装时要在配置里给 `modelsDir` |
 
 装好后访问 `/autoreel/api/health`，会逐项自检并点名缺哪一项。
@@ -63,7 +62,6 @@ https://github.com/Yur1Chen/AutoReel/releases/latest/download/auto-reel.tgz
 $env:TACK_OCR_MODELS = 'D:\path\to\models'      # 需含 det.rten / rec.rten / ppocrv6_dict.txt
 
 node scripts\highlight.mjs --source '<...>.DVR.mp4' --release
-pwsh -File scripts\highlight.ps1 -Source '<...>.DVR.mp4' -Release
 # 常用开关：--pre/--post（默认 3.5/1.5）、--models、--out、--roi、--keep-work、--reuse
 # 更快：--fast-copy（切片 9s→0.6s，体积约 2×）| --extract keyframe（抽帧 9s→1.2s，±0.5s 对齐）
 ```
@@ -88,19 +86,20 @@ pwsh -File scripts\highlight.ps1 -Source '<...>.DVR.mp4' -Release
 ## 作品库（海报墙）
 
 插件右栏的第二个页签：把 `out/` 里所有成片列成海报墙——真帧封面、时长/体积/分辨率、
-杀数与连杀等级、收藏筛选、搜索、排序，点开就地播放。窄栏是「收起」形态，用右栏的展开按钮
-就是宽屏形态。
+杀数与连杀等级、收藏筛选、搜索、排序。点开就地展开播放器（不离开网格），下面的击杀打点
+可以直接跳到那一条；窄栏是「收起」形态，用右栏的展开按钮就是宽屏形态（1 / 2 / 3 列自适应）。
 
-`prototype/` 里有一份**零依赖的静态原型**（同一套版式，用本机真实成片驱动，双击 `index.html` 即可看），
-它是这个页签的设计基准，见 [prototype/README.md](prototype/README.md)。
+`presentation/` 里有一份 9 页的介绍稿（`index.html`，方向键翻页），导出产物在
+`presentation/out/`，都不参与插件打包。
 
 ## 仓库结构
 
 ```
 kfocr/          OCR CLI（Rust，依赖 third_party/ 里的 Tack 快照）
 third_party/    Tack 源码最小快照（tack-ocr + punct），双许可全文随目录
-scripts/        引擎（highlight.mjs / highlight.ps1）、事件重建、合成用例、OCR 阈值标定（bench-kfocr-filter.mjs）、打包脚本
+scripts/        引擎（highlight.mjs）、事件重建、合成用例、打包脚本
 plugin/         DSH 插件：Host 工具 + 后台作业 + Client 卡片与面板
+presentation/   9 页介绍稿（index.html + 素材；out/ 是导出产物，不入库）
 docs/           实测数据、实现笔记、插件方案、分发待办
 out/            成片（不入库）
 ```
@@ -109,7 +108,7 @@ out/            成片（不入库）
 
 | 文档 | 内容 |
 |---|---|
-| [CHANGELOG.md](CHANGELOG.md) | 版本更新日志（0.2.0 的提速与修复、0.1.0 首发内容） |
+| [CHANGELOG.md](CHANGELOG.md) | 版本更新日志（0.3.0 的引擎收敛与海报墙、0.2.x 的提速与修复） |
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | 实测数据：端到端耗时、抽帧 A/B、批处理拐点、测量环境的坑 |
 | [docs/ENGINE-NOTES.md](docs/ENGINE-NOTES.md) | 本机 ID 推断、事件重建模型、修过的 6 个 bug、JS 移植的语义坑 |
 | [docs/PLUGIN-PLAN.md](docs/PLUGIN-PLAN.md) | 插件方案、实施状态、接口与配置的实际实现 |

@@ -51,5 +51,4 @@
 ## 4. 不分发的部分
 
 - **ffmpeg**：约 212 MB，仅要求用户在 PATH 中自备，不随包分发。
-- **PowerShell 7**：仅 `engine: ps` 或 auto 回落时需要，不随包分发。
 - **游戏录像与成片**：`out/` 不在仓库内（见 `.gitignore`）。

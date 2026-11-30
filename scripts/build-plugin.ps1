@@ -29,7 +29,7 @@ $dist = Join-Path $repo 'dist'
 $stage = Join-Path $dist 'stage'
 $pkg = Join-Path $stage 'package'
 
-$version = '0.2.1'
+$version = '0.3.0'
 
 function Copy-Tree([string]$From, [string]$To) {
     New-Item -ItemType Directory -Force -Path $To | Out-Null
@@ -214,3 +214,4 @@ Write-Host ''
 Write-Host ("产物: {0}  ({1} MB, {2} 个条目)" -f $tarball, $sizeMb, $entries.Count)
 Write-Host '顶层内容:'
 $entries | ForEach-Object { ($_ -split '/')[0..1] -join '/' } | Sort-Object -Unique | Select-Object -First 20 | ForEach-Object { Write-Host "  $_" }
+

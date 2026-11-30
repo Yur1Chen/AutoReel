@@ -19,7 +19,7 @@
 | [.gitignore](../.gitignore) | 排除 `out/`、`dist/`、`kfocr/target/`、`node_modules`、`.env`、`*.bak-*` |
 | [.gitattributes](../.gitattributes) | 文本统一 LF；`mp4/DVR/tgz/exe/rten` 标二进制 |
 | [plugin/package.json](../plugin/package.json) | 已补 `license: MIT`、`engines.dsh: ^0.2.2-rc.3`（安装时会检查） |
-| [docs/parity-report.json](parity-report.json) | 金样比对报告入库，README 不再引用不入库的 `out/_parity/` |
+| `docs/parity-report.json` | **0.3.0 已删除**：PS 引擎下线后不再有双引擎对拍报告，逐字节复核改成 CHANGELOG 0.3.0「一致性复核」里记录的四路 A/B |
 | [README](../README.md) | 精简到 109 行：功能、安装、运行前提、用法、原理概览、文档索引、已知限制 |
 | [scripts/build-plugin.ps1](../scripts/build-plugin.ps1) | 能产出自包含 tgz（engine + `bin/kfocr.exe` + `models/`，约 27 MB） |
 | [third_party/](../third_party/README.md) | Tack 源码最小快照（`tack-ocr` + `punct`），双许可全文随目录，同步步骤写在 README |
@@ -40,7 +40,7 @@
 | [`third_party/tack-core`](../third_party/tack-core) | 3 行 `lib.rs` + 原样 `punct.rs`（491 行 / 19 KB）。`tack-ocr` 只用到 `tack_core::punct` 的 6 个函数，整包 23.7k 行的其余模块与 OCR 无关，没有搬；crate 名不变，`tack-ocr` 里的调用一行没改 |
 | 许可 | `third_party/LICENSE-MIT`、`third_party/LICENSE-APACHE`（Tack 是 MIT OR Apache-2.0 双许可） |
 | 构建 | `cargo build --release --offline` 通过，**1m43s** |
-| 端到端 | 89 MB 素材 → 3 杀 / 2 段 / 14.2 MB，成片 SHA256 与 [金样](parity-report.json) **逐字节一致**（当前值见报告里 23.18.37.03 那一条） |
+| 端到端 | 89 MB 素材 → 3 杀 / 2 段 / 14.2 MB，成片 SHA256 与当时的金样 **逐字节一致**（金样报告 `docs/parity-report.json` 已在 0.3.0 删除） |
 | 代价 | 仓库多约 200 KB / 5.3k 行；上游改动要手动同步（步骤见 [third_party/README.md](../third_party/README.md)） |
 
 没选的三个：A（开源 Tack）等 Tack 做完再说；C（只发预编译）不再需要；D（重写 OCR）3–5 天不划算。
@@ -70,7 +70,7 @@ tack-core = { git = "https://github.com/Yur1Chen/Tack", rev = "<同一个提交>
 | `plugin/index.js` | 去掉了指向作者机器的回落（`<repo>/../Tack/...`），只认配置 `modelsDir` / 环境变量 / 包内 `models/` |
 | 文档 | README 用法一节说明"先设 `TACK_OCR_MODELS`"；DETAIL 的依赖表同步 |
 
-验证（同一条 89 MB 素材，成片要与 [金样](parity-report.json) 里 23.18.37.03 那条的 SHA256 一致）：
+验证（同一条 89 MB 素材，成片要与当时的金样 SHA256 一致（`docs/parity-report.json` 已在 0.3.0 删除，重做时用 `CHANGELOG.md` 0.3.0 的复核方式））：
 
 - `kfocr` 不带模型：报 `找不到 OCR 模型目录…`，退出码 2；`--models D:\nope`：报"目录不存在"；
 - `highlight.mjs` 不传模型：报错退出 1；用环境变量：3 杀 / 2 段 / SHA256 与金样一致；
@@ -236,3 +236,4 @@ git push origin main --tags
 - git spec 的固定形式是 `#<40 位提交>&path:/子目录`，且提交必须在远端存在。
 - 2026-11-18 实测：受限沙箱里 cargo 无法写 `~/.cargo`、也无法建立 TLS，
   所以**改依赖/拉包这一步需要一次性完全权限**；单纯 `cargo build`（依赖已缓存时）不受影响。
+

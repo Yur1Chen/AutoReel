@@ -2,7 +2,45 @@
 
 版本号跟随插件包（`plugin/package.json`）；命令行引擎与 `kfocr` 随包一起发，不单独版本化。
 
-## 未发版 — 代码审查修复（2026-11-25）
+## 0.3.0 — 2026-11-30
+
+引擎收敛成单一 JS 实现（PowerShell 引擎下线），海报墙改成就地播放，媒体改直连本机 HTTP。
+成片口径不变：同一条素材在新旧引擎下逐字节一致。
+
+### 引擎：只剩 JS 实现
+
+- **`scripts/highlight.ps1` 与 `scripts/lib/*.ps1` 整体下线**，`scripts/highlight.mjs` 是唯一引擎
+  （`--machine` 事件流格式不变）。插件侧同步去掉 `engine` / `scriptPath` / `pwshPath` 三个配置项，
+  `engine: auto|ps` 的回落路径不存在了；`plugin/lib/engine.js` 只剩一条 JS 命令行拼装。
+- 删掉只为对拍保留的开关：`--legacy-extract`（逐槽各解一遍整片）、`--single-ocr`（每帧一个进程）。
+  marker 行解析抽成一处，OCR 段与 `--marker` 兜底共用。
+- `kfocr` 去掉 `--stats` 与只为统计保留的像素特征（`ink` / `dark` / `mean_luma`），只留判空与
+  行首黄框采样。
+- **一致性复核**：同一条素材（2025.09.14，454 MB，2560×1440@60）分别用改前的 PS 引擎、
+  改前的 JS 引擎、当前 CLI、当前插件全链路各跑一遍 —— 四份成片 SHA-256 全是 `7EC27529…`，
+  `kills.json` 除 `generatedAt` 外逐字节相同（5 杀 / 4 段 / 24.02s / 50.9 MB）。
+
+### 海报墙（右栏）
+
+- 播放器改成在网格里**原位展开**（`grid-column: 1/-1`）：点哪张卡片就在哪播放，选中后平滑滚入
+  视野；卡片去掉 `data-active` 选中态，展开即选中。
+- **击杀打点**在视频元数据未就绪时先等 `loadedmetadata` 再 seek，刚打开就点跳转不会失效。
+- **修 `<video>` 拖不动进度**：`mediaUrl` 由 Host 侧补上本机 origin（优先声明的 origin，其次按
+  loopback Host 回填），绕开 Electron 自定义协议（`dsh-app://`）不支持 Range seek 的问题；
+  `serveFile` 同时补 `ETag` 与 `Cache-Control: no-cache`，读流随响应关闭销毁。
+- 画廊改成 1 / 2 / 3 列响应式（440px / 860px 断点）；面板入口从纯图标按钮换成带文字的
+  「海报墙 ›」胶囊。
+
+### 仓库清理与文档
+
+- 删 `prototype/` 静态原型、`scripts/build-wall-prototype.mjs`、`scripts/bench-kfocr-filter.mjs`、
+  `scripts/test-parity.mjs`、`scripts/test-events.ps1`、`scripts/test-marker.mjs` 与
+  `docs/parity-report.json`（金样改由上面的逐字节复核承担）。
+- 新增 `presentation/`：9 页 AutoReel 介绍稿（`index.html` + 素材 + 导出说明），
+  导出产物 `presentation/out/` 不入库。
+- README / THIRD_PARTY 里「PowerShell 引擎 / `engine: ps` 回落」等已失效的说法同步清掉。
+
+### 代码审查修复（2026-11-25）
 
 来自 `CODE-REVIEW-20261125-fixed.md` 的 P1/P2 修复。
 
