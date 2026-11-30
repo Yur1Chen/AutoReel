@@ -97,6 +97,7 @@ export async function serveFile (req, res, absPath) {
 
   const type = MIME[path.extname(absPath).toLowerCase()] ?? 'application/octet-stream'
   const size = info.size
+  const etag = `"${size}-${Math.trunc(info.mtimeMs)}"`
   const range = req.headers.range === undefined ? null : parseRange(req.headers.range, size)
 
   if (req.headers.range !== undefined && range === null) {
@@ -105,27 +106,36 @@ export async function serveFile (req, res, absPath) {
     return
   }
 
+  const pipeStream = (options) => {
+    const stream = createReadStream(absPath, options)
+    stream.on('error', () => res.destroy())
+    if (typeof res.on === 'function') res.on('close', () => stream.destroy())
+    stream.pipe(res)
+  }
+
   if (range === null) {
     res.writeHead(200, baseHeaders({
+      'Cache-Control': 'no-cache',
       'Content-Type': type,
       'Content-Length': size,
       'Accept-Ranges': 'bytes',
+      'ETag': etag,
       'Last-Modified': info.mtime.toUTCString()
     }))
     if (req.method === 'HEAD') { res.end(); return }
-    createReadStream(absPath).on('error', () => res.destroy()).pipe(res)
+    pipeStream()
     return
   }
 
   res.writeHead(206, baseHeaders({
+    'Cache-Control': 'no-cache',
     'Content-Type': type,
     'Content-Length': range.end - range.start + 1,
     'Content-Range': `bytes ${range.start}-${range.end}/${size}`,
     'Accept-Ranges': 'bytes',
+    'ETag': etag,
     'Last-Modified': info.mtime.toUTCString()
   }))
   if (req.method === 'HEAD') { res.end(); return }
-  createReadStream(absPath, { start: range.start, end: range.end })
-    .on('error', () => res.destroy())
-    .pipe(res)
+  pipeStream({ start: range.start, end: range.end })
 }

@@ -480,7 +480,7 @@ export function apply (ctx, config) {
     return { id: null, rec: started.rec, finished: started.finished }
   }
 
-  function publicRun (rec) {
+  function publicRun (rec, base = '') {
     return {
       id: rec.id,
       label: rec.label,
@@ -499,7 +499,7 @@ export function apply (ctx, config) {
       segments: rec.segments,
       output: rec.output,
       // run 维度的媒体地址：面板可能用未保存的 outputDir 起任务，按素材名拼会指错目录
-      mediaUrl: rec.output ? `${MEDIA_PREFIX}run/${encodeURIComponent(rec.id)}/${REEL_NAME}` : null,
+      mediaUrl: rec.output ? `${base}${MEDIA_PREFIX}run/${encodeURIComponent(rec.id)}/${REEL_NAME}` : null,
       error: rec.error,
       startedAt: rec.startedAt,
       finishedAt: rec.finishedAt,
@@ -647,6 +647,14 @@ export function apply (ctx, config) {
     } catch {
       return null
     }
+  }
+
+  /** 视频直连本机 HTTP origin，绕过 Electron 自定义协议（如 dsh-app://）导致的 <video> 无法 Range seek。 */
+  const mediaBase = (req) => {
+    const origin = declaredOrigin()
+    if (origin && /^https?:\/\//i.test(origin)) return origin
+    const host = String(req?.headers?.host || '')
+    return LOOPBACK_HOST.test(host) ? `http://${host}` : ''
   }
 
   /** 只取 URL 的 host 部分，用于把「声明的 origin」折算成允许的 Host。 */
@@ -886,7 +894,7 @@ export function apply (ctx, config) {
       mkdirSync(outputDir, { recursive: true })
       const speedMode = asked.speedMode === 'fast' || asked.speedMode === 'standard' ? asked.speedMode : settings.speedMode
       const started = startRun({ source, localId: cfg.localId, roi: asked.roi, pre, post, outputDir, speedMode })
-      sendJson(res, 202, { ok: true, id: started.id ?? started.rec.id, run: publicRun(started.rec) })
+      sendJson(res, 202, { ok: true, id: started.id ?? started.rec.id, run: publicRun(started.rec, mediaBase(req)) })
     } catch (error) {
       const busy = /已有剪辑任务在跑/.test(String(error?.message ?? ''))
       sendJson(res, busy ? 409 : 400, { ok: false, error: String(error?.message ?? error) })
@@ -895,7 +903,7 @@ export function apply (ctx, config) {
 
   route('exact', '/autoreel/api/runs/latest', (req, res) => {
     const rec = latestId ? runs.get(latestId) : null
-    sendJson(res, 200, rec ? publicRun(rec) : { id: null })
+    sendJson(res, 200, rec ? publicRun(rec, mediaBase(req)) : { id: null })
   })
 
   route('prefix', RUNS_ROUTE, (req, res) => {
@@ -909,19 +917,20 @@ export function apply (ctx, config) {
       // 面板会带一个空的 JSON 体；这里不读内容，直接排空，避免 keep-alive 连接残留
       if (typeof req.resume === 'function') req.resume()
       if (rec.status === 'running' && typeof rec.cancelRun === 'function') rec.cancelRun()
-      sendJson(res, 200, { ok: true, run: publicRun(rec) })
+      sendJson(res, 200, { ok: true, run: publicRun(rec, mediaBase(req)) })
       return
     }
-    sendJson(res, 200, publicRun(rec))
+    sendJson(res, 200, publicRun(rec, mediaBase(req)))
   })
 
   route('exact', '/autoreel/api/library', async (req, res) => {
     try {
       const items = await buildLibrary(settings.outputDir, { ffprobe: 'ffprobe', ffmpeg: 'ffmpeg' })
+      const base = mediaBase(req)
       // URL 由这里拼：lib/library.js 只认目录与文件名，不关心路由前缀
       const decorated = items.map((item) => ({
         ...item,
-        mediaUrl: `${MEDIA_PREFIX}${encodeURIComponent(item.stem)}/${encodeURIComponent(item.file)}`,
+        mediaUrl: `${base}${MEDIA_PREFIX}${encodeURIComponent(item.stem)}/${encodeURIComponent(item.file)}`,
         posterUrl: item.posterFile
           ? `${MEDIA_PREFIX}${encodeURIComponent(item.stem)}/${encodeURIComponent(item.posterFile)}`
           : null
