@@ -753,6 +753,19 @@ window.__ModuleLoader__.load({
 .ar-icon-btn:active { transform: scale(0.95); }
 .ar-icon-btn:disabled { opacity: 0.45; cursor: default; }
 .ar-icon-btn.is-square { width: 38px; height: 38px; border-radius: 10px; }
+.ar-wall-entry {
+  display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px;
+  height: 30px; padding: 0 10px 0 9px;
+  border: 1px solid var(--ar-coral-line); border-radius: 9px;
+  background: var(--ar-coral-soft); color: var(--ar-coral-ink);
+  font-family: inherit; font-size: 11px; font-weight: 600; white-space: nowrap; cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, transform 0.1s ease;
+}
+.ar-wall-entry:hover {
+  border-color: var(--ar-coral); background: var(--ar-coral); color: #fff;
+  box-shadow: 0 6px 16px -6px rgba(255, 70, 85, 0.65);
+}
+.ar-wall-entry:active { transform: scale(0.96); }
 .ar-spin { animation: ar-spin 0.9s linear infinite; }
 
 .ar-card { padding: 13px; border: 1px solid var(--ar-line); border-radius: 15px; background: var(--ar-card); box-shadow: var(--ar-shadow); transition: background-color 0.2s ease, border-color 0.2s ease; }
@@ -1095,94 +1108,96 @@ window.__ModuleLoader__.load({
 }
 
 .arw-stage {
-  border: 1px solid var(--ar-line); border-radius: 13px; overflow: hidden;
-  background: var(--ar-card); box-shadow: var(--ar-shadow); animation: ar-in 0.18s ease both;
+  grid-column: 1 / -1;
+  border: 1px solid var(--ar-coral-line); border-radius: 14px; overflow: hidden;
+  background: var(--ar-card); box-shadow: var(--ar-shadow); animation: ar-in 0.2s ease both;
 }
 .arw-stage-video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
-.arw-stage-body { padding: 9px 11px 10px; display: flex; flex-direction: column; gap: 7px; }
+.arw-stage-body { padding: 11px 13px 12px; display: flex; flex-direction: column; gap: 8px; }
 .arw-stage-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .arw-stage-title {
   margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: 12.5px; font-weight: 700; color: var(--ar-ink);
+  font-size: 13px; font-weight: 700; color: var(--ar-ink);
 }
 .arw-stage-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 5px; }
 .arw-stage-meta {
   display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
-  color: var(--ar-faint); font-family: ${MONO}; font-size: 10px; font-variant-numeric: tabular-nums;
+  color: var(--ar-faint); font-family: ${MONO}; font-size: 10.5px; font-variant-numeric: tabular-nums;
 }
 .arw-jumps {
-  display: flex; flex-wrap: wrap; gap: 5px; padding-top: 2px;
+  display: flex; flex-wrap: wrap; gap: 6px; padding-top: 2px;
 }
 .arw-jump {
   display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
-  padding: 3px 8px; border: 1px solid var(--ar-line); border-radius: 7px;
+  padding: 3.5px 9px; border: 1px solid var(--ar-line); border-radius: 7px;
   background: var(--ar-field); color: var(--ar-ink-2);
   font-family: inherit; font-size: 10.5px; cursor: pointer;
   transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
 }
 .arw-jump:hover { border-color: var(--ar-coral-line); background: var(--ar-coral-soft); color: var(--ar-coral-ink); }
 .arw-jump-t { font-family: ${MONO}; font-size: 9.5px; font-weight: 600; color: var(--ar-coral-ink); font-variant-numeric: tabular-nums; }
-.arw-jump-v { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 120px; }
+.arw-jump-v { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 140px; }
 
 .arw-grid {
-  display: grid; gap: 8px;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  display: grid; gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
 }
 .arw-card {
   display: flex; flex-direction: column; overflow: hidden;
-  border: 1px solid var(--ar-line); border-radius: 11px;
-  background: var(--ar-card); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  border: 1px solid var(--ar-line); border-radius: 13px;
+  background: var(--ar-card); box-shadow: var(--ar-shadow);
   cursor: pointer; text-align: left;
-  transition: transform 0.18s cubic-bezier(.22,1,.36,1), border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: transform 0.2s cubic-bezier(.22,1,.36,1), border-color 0.16s ease, box-shadow 0.2s ease;
 }
-.arw-card:hover { transform: translateY(-2px); border-color: var(--ar-line-2); box-shadow: var(--ar-shadow); }
-.arw-card[data-active="1"] { border-color: var(--ar-coral); box-shadow: 0 0 0 2px var(--ar-coral-soft); }
+.arw-card:hover { transform: translateY(-3px); border-color: var(--ar-coral-line); }
 .arw-thumb {
   position: relative; width: 100%; aspect-ratio: 16 / 9; overflow: hidden;
   background: linear-gradient(135deg, #1b2232, #0d1118);
 }
 .arw-thumb img {
   display: block; width: 100%; height: 100%; object-fit: cover;
-  transition: transform 0.28s cubic-bezier(.22,1,.36,1);
+  transition: transform 0.35s cubic-bezier(.22,1,.36,1);
 }
-.arw-card:hover .arw-thumb img { transform: scale(1.03); }
+.arw-card:hover .arw-thumb img { transform: scale(1.04); }
 .arw-thumb::after {
   content: ""; position: absolute; inset: 0; pointer-events: none;
-  background: linear-gradient(to bottom, rgba(6,8,13,.38) 0%, transparent 40%, rgba(6,8,13,.45) 100%);
+  background: linear-gradient(to bottom, rgba(6,8,13,.32) 0%, transparent 42%, rgba(6,8,13,.52) 100%);
 }
 .arw-play-veil {
   position: absolute; inset: 0; z-index: 1; display: grid; place-items: center;
-  opacity: 0; transition: opacity 0.16s ease; pointer-events: none;
+  opacity: 0; transition: opacity 0.18s ease; pointer-events: none;
 }
-.arw-card:hover .arw-play-veil, .arw-card[data-active="1"] .arw-play-veil { opacity: 1; }
+.arw-card:hover .arw-play-veil { opacity: 1; }
 .arw-play-dot {
-  width: 30px; height: 30px; border-radius: 999px; display: grid; place-items: center;
+  width: 38px; height: 38px; border-radius: 999px; display: grid; place-items: center;
   background: rgba(15, 23, 42, 0.72); color: #fff;
-  backdrop-filter: blur(4px); border: 1px solid rgba(255, 255, 255, 0.25);
+  backdrop-filter: blur(6px); border: 1px solid rgba(255, 255, 255, 0.28);
   padding-left: 2px;
+  transform: scale(0.92); transition: transform 0.18s cubic-bezier(.22,1,.36,1), background-color 0.16s ease;
 }
-.arw-card[data-active="1"] .arw-play-dot { background: var(--ar-coral); border-color: transparent; }
+.arw-card:hover .arw-play-dot { transform: scale(1); background: var(--ar-coral); border-color: transparent; }
 
 .arw-card-top {
-  position: absolute; top: 5px; left: 5px; right: 5px; z-index: 2;
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 4px;
+  position: absolute; top: 8px; left: 8px; right: 8px; z-index: 2;
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 6px;
 }
 .arw-badge {
-  padding: 1.5px 5.5px; border-radius: 5px; font-family: ${MONO}; font-size: 9px; font-weight: 700;
-  letter-spacing: 0.03em; line-height: 1.4;
+  padding: 2px 6.5px; border-radius: 6px; font-family: ${MONO}; font-size: 9.5px; font-weight: 700;
+  letter-spacing: 0.03em; line-height: 1.45;
   background: rgba(11, 14, 20, 0.76); color: #f1f5f9;
-  backdrop-filter: blur(4px); border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(6px); border: 1px solid rgba(255, 255, 255, 0.16);
 }
 .arw-badge[data-tier="ace"] { background: linear-gradient(135deg, #ff4655, #d92d3c); color: #fff; border-color: transparent; }
-.arw-badge[data-tier="4k"] { background: rgba(217, 119, 6, 0.88); color: #fff; border-color: transparent; }
-.arw-badge[data-tier="3k"] { background: rgba(14, 165, 233, 0.85); color: #fff; border-color: transparent; }
+.arw-badge[data-tier="4k"] { background: rgba(217, 119, 6, 0.9); color: #fff; border-color: transparent; }
+.arw-badge[data-tier="3k"] { background: rgba(14, 165, 233, 0.88); color: #fff; border-color: transparent; }
 .arw-badge[data-unknown="1"] { color: rgba(241, 245, 249, 0.72); }
 
 .arw-fav {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 22px; height: 22px; padding: 0; border-radius: 6px;
+  width: 24px; height: 24px; padding: 0; border-radius: 7px;
   border: 1px solid rgba(255, 255, 255, 0.18); background: rgba(11, 14, 20, 0.62);
-  color: rgba(255, 255, 255, 0.8); cursor: pointer;
+  color: rgba(255, 255, 255, 0.82); cursor: pointer;
+  backdrop-filter: blur(4px);
   opacity: 0; transition: opacity 0.14s ease, color 0.14s ease, background-color 0.14s ease;
 }
 .arw-card:hover .arw-fav, .arw-row:hover .arw-fav, .arw-fav[data-on="1"] { opacity: 1; }
@@ -1190,41 +1205,41 @@ window.__ModuleLoader__.load({
 .arw-fav[data-on="1"] svg { fill: currentColor; }
 
 .arw-dur {
-  position: absolute; right: 5px; bottom: 5px; z-index: 2;
-  padding: 1px 5px; border-radius: 4px;
+  position: absolute; right: 8px; bottom: 7px; z-index: 2;
+  padding: 1.5px 6px; border-radius: 5px;
   background: rgba(11, 14, 20, 0.78); color: #fff;
-  font-family: ${MONO}; font-size: 9px; font-weight: 600; font-variant-numeric: tabular-nums;
+  backdrop-filter: blur(4px);
+  font-family: ${MONO}; font-size: 9.5px; font-weight: 600; font-variant-numeric: tabular-nums;
 }
 .arw-var {
-  position: absolute; left: 5px; bottom: 5px; z-index: 2;
-  padding: 1px 5px; border-radius: 4px;
-  background: rgba(255, 70, 85, 0.85); color: #fff;
-  font-size: 8.5px; font-weight: 700;
+  position: absolute; left: 8px; bottom: 7px; z-index: 2;
+  padding: 1.5px 6px; border-radius: 5px;
+  background: rgba(255, 70, 85, 0.88); color: #fff;
+  font-size: 9px; font-weight: 700;
 }
 .arw-info {
-  padding: 7px 8px 8px; display: flex; flex-direction: column; gap: 2px; min-width: 0;
+  padding: 9px 11px 10px; display: flex; flex-direction: column; gap: 3px; min-width: 0;
 }
 .arw-info-title {
-  margin: 0; font-size: 11px; font-weight: 600; color: var(--ar-ink);
+  margin: 0; font-size: 12px; font-weight: 600; letter-spacing: -0.01em; color: var(--ar-ink);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .arw-info-meta {
   display: flex; align-items: center; gap: 5px;
-  color: var(--ar-faint); font-family: ${MONO}; font-size: 9.5px; font-variant-numeric: tabular-nums;
+  color: var(--ar-faint); font-family: ${MONO}; font-size: 10px; font-variant-numeric: tabular-nums;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
-.arw-list { display: flex; flex-direction: column; gap: 6px; }
+.arw-list { display: flex; flex-direction: column; gap: 7px; }
 .arw-row {
-  display: flex; align-items: center; gap: 9px; padding: 6px;
-  border: 1px solid var(--ar-line); border-radius: 10px;
+  display: flex; align-items: center; gap: 10px; padding: 7px;
+  border: 1px solid var(--ar-line); border-radius: 11px;
   background: var(--ar-card); cursor: pointer;
   transition: border-color 0.14s ease, background-color 0.14s ease;
 }
-.arw-row:hover { border-color: var(--ar-line-2); background: var(--ar-hover); }
-.arw-row[data-active="1"] { border-color: var(--ar-coral); box-shadow: 0 0 0 2px var(--ar-coral-soft); }
+.arw-row:hover { border-color: var(--ar-coral-line); background: var(--ar-hover); }
 .arw-row-thumb {
-  position: relative; flex: 0 0 auto; width: 92px; aspect-ratio: 16 / 9;
+  position: relative; flex: 0 0 auto; width: 96px; aspect-ratio: 16 / 9;
   border-radius: 7px; overflow: hidden; background: linear-gradient(135deg, #1b2232, #0d1118);
 }
 .arw-row-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
@@ -1246,11 +1261,11 @@ window.__ModuleLoader__.load({
   margin: 0; padding: 0 2px; color: var(--ar-faint); font-size: 10px; line-height: 1.55;
 }
 
-@container (min-width: 560px) {
-  .arw-grid { grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); gap: 10px; }
+@container (min-width: 440px) {
+  .arw-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 }
-@container (max-width: 320px) {
-  .arw-grid { grid-template-columns: minmax(0, 1fr); }
+@container (min-width: 860px) {
+  .arw-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 }
 `
 
@@ -1308,6 +1323,12 @@ window.__ModuleLoader__.load({
       const [activeId, setActiveId] = useState(null)
       const [favs, setFavs] = useState(wallLoadFavs)
       const videoRef = useRef(null)
+      const stageRef = useRef(null)
+
+      useEffect(() => {
+        if (!activeId || !stageRef.current || typeof stageRef.current.scrollIntoView !== 'function') return
+        stageRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      }, [activeId])
 
       useEffect(() => {
         if (embedded) return
@@ -1373,8 +1394,17 @@ window.__ModuleLoader__.load({
       const seekToKill = useCallback((timeInReel) => {
         const el = videoRef.current
         if (!el || !Number.isFinite(timeInReel)) return
-        el.currentTime = Math.max(0, timeInReel - 1.5)
-        el.play().catch(() => {})
+        const target = Math.max(0, timeInReel - 1.5)
+        const apply = () => {
+          el.currentTime = target
+          el.play().catch(() => {})
+        }
+        if (el.readyState < 1) {
+          el.addEventListener('loadedmetadata', apply, { once: true })
+          el.load()
+        } else {
+          apply()
+        }
       }, [])
 
       const summary = (data && data.summary) || { reels: 0, kills: 0, unanalyzed: 0 }
@@ -1460,62 +1490,63 @@ window.__ModuleLoader__.load({
         ))
       }
 
-      const activeJumps = active && Array.isArray(active.killEvents)
-        ? active.killEvents.filter((k) => Number.isFinite(k.timeInReel))
-        : []
-
-      const stage = active && h('section', { className: 'arw-stage' },
-        h('video', {
-          ref: videoRef,
-          key: active.id,
-          className: 'arw-stage-video',
-          src: active.mediaUrl,
-          poster: active.posterUrl || undefined,
-          controls: true,
-          autoPlay: true,
-          playsInline: true,
-          preload: 'metadata'
-        }),
-        h('div', { className: 'arw-stage-body' },
-          h('div', { className: 'arw-stage-head' },
-            h('h2', { className: 'arw-stage-title', title: active.stem },
-              `${wallTitle(active.stem)}${active.variant ? ` · ${active.variant}` : ''}`
-            ),
-            h('div', { className: 'arw-stage-actions' },
-              h('button', { type: 'button', className: 'ar-ghost', onClick: () => reveal(active) },
-                h(Icon, { name: 'folder-open', size: 12 }), t('wall.reveal')
+      const renderStage = (item) => {
+        const jumps = Array.isArray(item.killEvents)
+          ? item.killEvents.filter((k) => Number.isFinite(k.timeInReel))
+          : []
+        return h('section', { key: `${item.id}-stage`, ref: stageRef, className: 'arw-stage' },
+          h('video', {
+            ref: videoRef,
+            key: item.id,
+            className: 'arw-stage-video',
+            src: item.mediaUrl,
+            poster: item.posterUrl || undefined,
+            controls: true,
+            autoPlay: true,
+            playsInline: true,
+            preload: 'metadata'
+          }),
+          h('div', { className: 'arw-stage-body' },
+            h('div', { className: 'arw-stage-head' },
+              h('h2', { className: 'arw-stage-title', title: item.stem },
+                `${wallTitle(item.stem)}${item.variant ? ` · ${item.variant}` : ''}`
               ),
-              h('button', {
+              h('div', { className: 'arw-stage-actions' },
+                h('button', { type: 'button', className: 'ar-ghost', onClick: () => reveal(item) },
+                  h(Icon, { name: 'folder-open', size: 12 }), t('wall.reveal')
+                ),
+                h('button', {
+                  type: 'button',
+                  className: 'ar-icon-btn',
+                  style: { width: 26, height: 26, borderRadius: 7 },
+                  title: t('wall.close'),
+                  'aria-label': t('wall.close'),
+                  onClick: () => setActiveId(null)
+                }, h(Icon, { name: 'x', size: 13 }))
+              )
+            ),
+            h('div', { className: 'arw-stage-meta' },
+              item.resolution && h('span', null, `${item.resolution} @${item.fps}`),
+              h('span', null, `${(item.duration || 0).toFixed(1)}s`),
+              h('span', null, `${item.sizeMb} MB`),
+              typeof item.kills === 'number'
+                ? h('span', null, t('wall.stage.killsSegs').replace('{k}', String(item.kills)).replace('{s}', String(item.segments ?? 0)))
+                : h('span', null, t('wall.unanalyzed'))
+            ),
+            jumps.length > 0 && h('div', { className: 'arw-jumps', title: t('wall.killsJump') },
+              jumps.map((k, idx) => h('button', {
+                key: `${k.timeInReel}-${idx}`,
                 type: 'button',
-                className: 'ar-icon-btn',
-                style: { width: 26, height: 26, borderRadius: 7 },
-                title: t('wall.close'),
-                'aria-label': t('wall.close'),
-                onClick: () => setActiveId(null)
-              }, h(Icon, { name: 'x', size: 13 }))
+                className: 'arw-jump',
+                onClick: () => seekToKill(k.timeInReel)
+              },
+              h('span', { className: 'arw-jump-t' }, `${Number(k.timeInReel).toFixed(1)}s`),
+              k.victim ? h('span', { className: 'arw-jump-v' }, k.victim) : null
+              ))
             )
-          ),
-          h('div', { className: 'arw-stage-meta' },
-            active.resolution && h('span', null, `${active.resolution} @${active.fps}`),
-            h('span', null, `${(active.duration || 0).toFixed(1)}s`),
-            h('span', null, `${active.sizeMb} MB`),
-            typeof active.kills === 'number'
-              ? h('span', null, t('wall.stage.killsSegs').replace('{k}', String(active.kills)).replace('{s}', String(active.segments ?? 0)))
-              : h('span', null, t('wall.unanalyzed'))
-          ),
-          activeJumps.length > 0 && h('div', { className: 'arw-jumps', title: t('wall.killsJump') },
-            activeJumps.map((k, idx) => h('button', {
-              key: `${k.timeInReel}-${idx}`,
-              type: 'button',
-              className: 'arw-jump',
-              onClick: () => seekToKill(k.timeInReel)
-            },
-            h('span', { className: 'arw-jump-t' }, `${Number(k.timeInReel).toFixed(1)}s`),
-            k.victim ? h('span', { className: 'arw-jump-v' }, k.victim) : null
-            ))
           )
         )
-      )
+      }
 
       const controls = h(React.Fragment, null,
         h('div', { className: 'arw-bar' },
@@ -1566,19 +1597,20 @@ window.__ModuleLoader__.load({
       )
 
       const renderCard = (item) => {
+        const isActive = active && active.id === item.id
+        if (isActive) return renderStage(item)
+
         const badge = wallBadge(item, t)
         const fav = favs.has(item.id)
-        const isActive = active && active.id === item.id
         const meta = [`${item.sizeMb} MB`]
         if (item.resolution) meta.unshift(item.resolution)
         if (typeof item.kills === 'number') meta.push(t('wall.badge.kills').replace('{n}', String(item.kills)))
-        const onPick = () => setActiveId(isActive ? null : item.id)
+        const onPick = () => setActiveId(item.id)
 
         if (view === 'list') {
           return h('article', {
             key: item.id,
             className: 'arw-row',
-            'data-active': isActive ? '1' : '0',
             role: 'button',
             tabIndex: 0,
             title: item.stem,
@@ -1609,7 +1641,6 @@ window.__ModuleLoader__.load({
         return h('article', {
           key: item.id,
           className: 'arw-card',
-          'data-active': isActive ? '1' : '0',
           role: 'button',
           tabIndex: 0,
           title: item.stem,
@@ -1619,7 +1650,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'arw-thumb' },
           item.posterUrl ? h('img', { src: item.posterUrl, alt: '', loading: 'lazy' }) : null,
           h('div', { className: 'arw-play-veil' },
-            h('span', { className: 'arw-play-dot' }, h(Icon, { name: 'play', size: 13 }))
+            h('span', { className: 'arw-play-dot' }, h(Icon, { name: 'play', size: 15 }))
           ),
           h('div', { className: 'arw-card-top' },
             h('span', { className: 'arw-badge', 'data-tier': badge.tier || '', 'data-unknown': badge.unknown ? '1' : '0' }, badge.text),
@@ -1657,7 +1688,7 @@ window.__ModuleLoader__.load({
         ? h('p', { className: 'arw-note' }, t('wall.partialNote'))
         : null
 
-      return wrap(h(React.Fragment, null, header, stage, controls, gallery, note))
+      return wrap(h(React.Fragment, null, header, controls, gallery, note))
     }
 
     function AutoReelPanel ({ t }) {
@@ -2171,11 +2202,11 @@ window.__ModuleLoader__.load({
           ),
           h('button', {
             type: 'button',
-            className: 'ar-icon-btn',
+            className: 'ar-wall-entry',
             title: t('wall.tab'),
             'aria-label': t('wall.tab'),
             onClick: () => setWallOpen(true)
-          }, h(Icon, { name: 'film', size: 15 })),
+          }, h(Icon, { name: 'film', size: 13 }), h('span', null, t('wall.tab')), h(Icon, { name: 'chevron-right', size: 12 })),
           h('button', {
             type: 'button',
             className: 'ar-icon-btn',
