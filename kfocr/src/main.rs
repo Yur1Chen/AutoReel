@@ -4,8 +4,7 @@
 //!   kfocr <图片> [<图片2> ...]      单张或少量图片
 //!   kfocr --list <文件>             每行一个图片路径，模型只加载一次
 //!   kfocr --marker <比例> --list <文件>
-//!                                   只采样「行首淡黄像素占比」，不做 OCR（供 JS 引擎判本机 ID）
-//!   kfocr --stats --list <文件>     只算像素特征，不做 OCR（校准前置过滤阈值用）
+//!                                   只采样「行首淡黄像素占比」，不做 OCR（供引擎判本机 ID）
 //!
 //! 选项：
 //!   --models <目录>                 模型目录（也读环境变量 TACK_OCR_MODELS；两者都没有就报错退出）
@@ -41,7 +40,6 @@ fn usage() {
     eprintln!("  kfocr <图片> [<图片2> ...]");
     eprintln!("  kfocr --list <文件>            # 每行一个图片路径");
     eprintln!("  kfocr --marker <比例> --list <文件>  # 只算行首黄框占比，输出 M<TAB>百分比<TAB>路径（路径含 TAB 时只切前两段）");
-    eprintln!("  kfocr --stats --list <文件>     # 只算像素特征（校准前置过滤用）");
     eprintln!("  kfocr --models <目录> ...      # 指定模型目录（也可用环境变量 TACK_OCR_MODELS）");
     eprintln!("  --no-prefilter / --no-dedup    # 关掉前置过滤 / 帧间去重（A/B 用）");
     eprintln!("  --prefilter-min <比例>         # 击杀条底色占比低于它就算空槽，默认 0.06");
@@ -83,12 +81,9 @@ fn marker_score(img: &image::RgbaImage, fraction: f64, stride: u32) -> f64 {
 #[derive(Default, Clone, Copy)]
 struct Feat {
     n: u32,
-    ink: u32,
     teal: u32,
     red: u32,
     yellow: u32,
-    dark: u32,
-    sum_luma: f64,
 }
 
 impl Feat {
@@ -102,18 +97,6 @@ impl Feat {
     /// 击杀条底色（青绿 + 红）占比：面板在不在屏幕上的主判据。
     fn color(&self) -> f64 {
         self.frac(self.teal + self.red)
-    }
-    /// 击杀条要素总占比（底色 + 白字 + 深描边）。只用于统计输出。
-    #[allow(dead_code)]
-    fn panel(&self) -> f64 {
-        self.frac(self.teal + self.red + self.ink)
-    }
-    fn mean_luma(&self) -> f64 {
-        if self.n == 0 {
-            0.0
-        } else {
-            self.sum_luma / self.n as f64
-        }
     }
     /// 判空：击杀条根本没在屏幕上，直接跳过推理。
     ///
@@ -132,14 +115,7 @@ fn analyze(img: &image::RgbaImage) -> Feat {
         for px in (0..img.width()).step_by(FEAT_STRIDE as usize) {
             let p = img.get_pixel(px, py);
             let (r, g, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
-            let max = r.max(g).max(b);
-            let min = r.min(g).min(b);
             f.n += 1;
-            f.sum_luma += 0.299 * r as f64 + 0.587 * g as f64 + 0.114 * b as f64;
-            // 白字：三通道都高且接近无彩（聚类的名字是纯白，带一点抗锯齿）
-            if min >= 190 && (max - min) <= 45 {
-                f.ink += 1;
-            }
             // 队伍色底：青绿（G/B 高、R 明显低）
             if g >= 130 && b >= 120 && r <= 130 && (g - r) >= 35 && (b - r) >= 20 {
                 f.teal += 1;
@@ -151,10 +127,6 @@ fn analyze(img: &image::RgbaImage) -> Feat {
             // 行首金框（与 marker_score 同一套判据）
             if r >= 185 && g >= 185 && b <= 165 && (r - b) >= 55 && (g - b) >= 55 && (r - g).abs() <= 35 {
                 f.yellow += 1;
-            }
-            // 深色描边/面板阴影
-            if max <= 70 {
-                f.dark += 1;
             }
         }
     }
@@ -217,7 +189,6 @@ fn main() {
     let mut quiet = false;
     let mut marker: Option<f64> = None;
     let mut with_marker: Option<f64> = None;
-    let mut stats = false;
     let mut prefilter = true;
     let mut dedup = true;
     let mut prefilter_min = 0.06f64;
@@ -229,7 +200,6 @@ fn main() {
             "--quiet" | "-q" => quiet = true,
             "--no-prefilter" => prefilter = false,
             "--no-dedup" => dedup = false,
-            "--stats" => stats = true,
             "--prefilter-min" => match args.next().and_then(|s| s.parse::<f64>().ok()) {
                 Some(x) if (0.0..=1.0).contains(&x) => prefilter_min = x,
                 _ => {
@@ -342,17 +312,13 @@ fn main() {
         std::process::exit(2);
     }
 
-    // 参数互斥：三者都各自 return，混着给会静默只执行其中一个
+    // 参数互斥：两者不能同时使用
     if marker.is_some() && with_marker.is_some() {
         eprintln!("--marker 与 --with-marker 不能同时使用（前者只算金框，后者在 OCR 同趟顺手算）");
         std::process::exit(2);
     }
-    if stats && with_marker.is_some() {
-        eprintln!("--stats 与 --with-marker 不能同时使用");
-        std::process::exit(2);
-    }
 
-    // --marker：纯像素采样，不加载模型（省一次模型加载，也让 JS 引擎不依赖 OCR 模型）
+    // --marker：纯像素采样，不加载模型
     if let Some(fraction) = marker {
         let stdout = std::io::stdout();
         let mut out = BufWriter::new(stdout.lock());
@@ -363,36 +329,6 @@ fn main() {
                     let score = marker_score(&rgba, fraction, 3);
                     // 分值与路径分开两个字段，且分值在前：路径允许含 TAB，消费方只切前两段
                     let _ = writeln!(out, "M\t{score:.3}\t{}", img_path.display());
-                }
-                Err(e) => eprintln!("[skip] {}: {e}", img_path.display()),
-            }
-        }
-        let _ = out.flush();
-        return;
-    }
-
-    // --stats：只算特征，不加载模型、不推理。用来对着标注集校准前置过滤阈值。
-    if stats {
-        let stdout = std::io::stdout();
-        let mut out = BufWriter::new(stdout.lock());
-        for img_path in &images {
-            match image::open(img_path) {
-                Ok(img) => {
-                    let rgba = img.to_rgba8();
-                    let f = analyze(&rgba);
-                    let _ = writeln!(
-                        out,
-                        "S\t{}\t{}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.1}",
-                        img_path.display(),
-                        f.n,
-                        f.frac(f.ink),
-                        f.frac(f.teal),
-                        f.frac(f.red),
-                        f.frac(f.yellow),
-                        f.frac(f.dark),
-                        f.color(),
-                        f.mean_luma()
-                    );
                 }
                 Err(e) => eprintln!("[skip] {}: {e}", img_path.display()),
             }

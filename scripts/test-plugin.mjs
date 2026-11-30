@@ -28,7 +28,7 @@ const base = {
   post: 1.5
 }
 
-const jsFull = buildCommand('js', {
+const jsFull = buildCommand({
   ...base,
   scriptPath: 'X:\\highlight.mjs',
   nodePath: 'node.exe',
@@ -52,7 +52,7 @@ assert.deepEqual(jsFull.args, [
   '--keep-work'
 ])
 
-const jsAuto = buildCommand('js', {
+const jsAuto = buildCommand({
   ...base,
   scriptPath: 'X:\\highlight.mjs',
   nodePath: 'node.exe',
@@ -67,29 +67,7 @@ assert.deepEqual(jsAuto.args, [
   '--pre', '3.5', '--post', '1.5'
 ])
 
-const psFull = buildCommand('ps', {
-  ...base,
-  scriptPath: 'X:\\highlight.ps1',
-  pwshPath: 'pwsh.exe',
-  localId: '乐邦詹士',
-  roi: '1,2,3,4,5,6',
-  ocrExe: 'kfocr.exe',
-  workDir: 'W:\\work'
-})
-assert.equal(psFull.command, 'pwsh.exe')
-assert.deepEqual(psFull.args, [
-  '-NoProfile', '-File', 'X:\\highlight.ps1', '-Machine',
-  '-Source', 'C:\\v\\a.mp4',
-  '-Out', 'D:\\out\\a',
-  '-ScanFps', '2', '-ChunkSize', '60',
-  '-Pre', '3.5', '-Post', '1.5',
-  '-LocalId', '乐邦詹士',
-  '-Roi', '1,2,3,4,5,6',
-  '-OcrExe', 'kfocr.exe',
-  '-Work', 'W:\\work'
-])
-
-console.log('[PASS] buildCommand：js 显式参数 / js auto / ps 显式参数 三组映射')
+console.log('[PASS] buildCommand：显式参数 / auto 两组映射')
 
 if (process.argv.includes('--spawn')) {
   if (!(await fs.access(REPLAY).then(() => true, () => false))) {
@@ -100,7 +78,6 @@ if (process.argv.includes('--spawn')) {
   const events = []
   const logs = []
   const pipeline = runPipeline({
-    engine: 'js',
     nodePath: process.execPath,
     scriptPath: path.join(ROOT, 'scripts', 'highlight.mjs'),
     source: REPLAY,

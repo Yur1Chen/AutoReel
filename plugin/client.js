@@ -254,7 +254,6 @@ window.__ModuleLoader__.load({
       const reveal = useCallback(async () => {
         try {
           setRevealState({ ok: true, text: '正在打开…' })
-          const failures = []
           let target = (run && run.output) || outPath
 
           // 有些卡片来自"作业还在跑"时返回的结果文本（没有 output 行），插件重启后作业记录也丢了。
@@ -274,40 +273,14 @@ window.__ModuleLoader__.load({
           }
 
           // 主路径：DSH 自己的 open-in-app 路由，用系统文件管理器打开成片所在目录。
-          // 页面内 fetch 会带上浏览器鉴权（curl 打同一地址是 401）。
-          if (target) {
-            try {
-              const dir = dirnameOf(target)
-              const appsResponse = await fetch('/open-in-app/apps', { headers: { accept: 'application/json' } })
-              if (appsResponse.ok) {
-                const payload = await appsResponse.json().catch(() => null)
-                const apps = payload && Array.isArray(payload.apps) ? payload.apps : []
-                if (apps.length > 0) {
-                  const preferred = ['explorer', 'finder', 'filemanager'].find((id) => apps.includes(id)) || apps[0]
-                  const openResponse = await fetch('/open-in-app/open', {
-                    method: 'POST',
-                    headers: { 'content-type': 'application/json' },
-                    body: JSON.stringify({ app: preferred, path: dir })
-                  })
-                  if (openResponse.ok) {
-                    setRevealState({ ok: true, text: '已用文件管理器打开目录' })
-                    return
-                  }
-                  failures.push(`open-in-app ${openResponse.status}`)
-                } else {
-                  failures.push('宿主没有可用的文件管理器')
-                }
-              } else {
-                failures.push(`apps 路由 ${appsResponse.status}`)
-              }
-            } catch (error) {
-              failures.push(`open-in-app 报错：${(error && error.message) || error}`)
-            }
+          if (target && await openInFileManager(dirnameOf(target))) {
+            setRevealState({ ok: true, text: '已用文件管理器打开目录' })
+            return
           }
 
           // 兜底：插件自己的路由（只需要素材名，自己拉起系统文件管理器）
           if (!stem) {
-            setRevealState({ ok: false, text: `没有成片路径${failures.length > 0 ? `（${failures.join('；')}）` : ''}` })
+            setRevealState({ ok: false, text: '没有成片路径' })
             return
           }
           const response = await fetch(`${API}/reveal`, {
@@ -319,8 +292,7 @@ window.__ModuleLoader__.load({
           if (response.ok && data && data.ok !== false) {
             setRevealState({ ok: true, text: '已打开目录（插件兜底）' })
           } else {
-            const detail = failures.length > 0 ? `；${failures.join('；')}` : ''
-            setRevealState({ ok: false, text: `打开失败：${(data && data.error) || `HTTP ${response.status}`}${detail}` })
+            setRevealState({ ok: false, text: `打开失败：${(data && data.error) || `HTTP ${response.status}`}` })
           }
         } catch (error) {
           setRevealState({ ok: false, text: `打开失败：${(error && error.message) || error}` })
@@ -528,6 +500,13 @@ window.__ModuleLoader__.load({
         'wall.sort.kills': '杀数',
         'wall.view.poster': '海报',
         'wall.view.thumb': '缩略图',
+        'wall.view.grid': '网格',
+        'wall.view.list': '列表',
+        'wall.playing': '播放中',
+        'wall.killsJump': '点击跳转到击杀瞬间',
+        'wall.badge.unknown': '待分析',
+        'wall.badge.kills': '{n} 杀',
+        'wall.stage.killsSegs': '{k} 杀 · {s} 段',
         'wall.footer.reels': '部成片',
         'wall.footer.kills': '次击杀',
         'wall.footer.unknown': '部待分析',
@@ -639,6 +618,13 @@ window.__ModuleLoader__.load({
         'wall.sort.kills': 'Kills',
         'wall.view.poster': 'Poster',
         'wall.view.thumb': 'Thumbnail',
+        'wall.view.grid': 'Grid',
+        'wall.view.list': 'List',
+        'wall.playing': 'Playing',
+        'wall.killsJump': 'Click to jump to kill',
+        'wall.badge.unknown': 'Unanalyzed',
+        'wall.badge.kills': '{n} kills',
+        'wall.stage.killsSegs': '{k} kills · {s} clips',
         'wall.footer.reels': 'reels',
         'wall.footer.kills': 'kills',
         'wall.footer.unknown': 'unanalyzed',
@@ -980,7 +966,14 @@ window.__ModuleLoader__.load({
       'rotate-ccw': [['path', { d: 'M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8' }], ['path', { d: 'M3 3v5h5' }]],
       info: [['circle', { cx: 12, cy: 12, r: 10 }], ['path', { d: 'M12 16v-4M12 8h.01' }]],
       sun: [['circle', { cx: 12, cy: 12, r: 4 }], ['path', { d: 'M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41' }]],
-      moon: [['path', { d: 'M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z' }]]
+      moon: [['path', { d: 'M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z' }]],
+      play: [['polygon', { points: '6 3 20 12 6 21 6 3', fill: 'currentColor', stroke: 'none' }]],
+      star: [['polygon', { points: '12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2' }]],
+      search: [['circle', { cx: 11, cy: 11, r: 7 }], ['path', { d: 'm21 21-4.35-4.35' }]],
+      'layout-grid': [['rect', { x: 3, y: 3, width: 7, height: 7, rx: 1.5 }], ['rect', { x: 14, y: 3, width: 7, height: 7, rx: 1.5 }], ['rect', { x: 14, y: 14, width: 7, height: 7, rx: 1.5 }], ['rect', { x: 3, y: 14, width: 7, height: 7, rx: 1.5 }]],
+      list: [['path', { d: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01' }]],
+      x: [['path', { d: 'M18 6 6 18M6 6l12 12' }]],
+      'arrow-up-down': [['path', { d: 'm21 16-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16' }]]
     }
 
     function Icon ({ name, size = 14, className, strokeWidth }) {
@@ -1039,112 +1032,226 @@ window.__ModuleLoader__.load({
     }
 
     // ── 海报墙（作品库）───────────────────────────────────────────
-    // 数据只有一处来源：/api/library（Host 读 out/<素材>/ 里的成片 + kills.json + poster.jpg）。
-    // 版式沿用设计稿：Hero + 筛选/搜索/排序 + 海报网格 + 就地展开的播放器。
-    // 不用 fixed 定位做播放器弹层 —— 右栏在展开动画里带 transform，fixed 会被裁。
+    // 方案 A（紧凑 16:9 剧场画廊）：复用 .ar-root 浅/深色主题变量，针对 DSH 窄右栏优化密度：
+    //   - 默认直接展示 16:9 封面画廊（去掉占半屏的重复 Hero），点开卡片才原地展开影院播放器；
+    //   - 播放器下方带可点击的击杀打点胶囊（直接跳转至 killEvents.timeInReel）；
+    //   - 支持「16:9 网格 / 超紧凑列表」切换，宽栏展开时自动扩成多列。
     const WALL_CSS = `
-.arw {
-  --arw-coral: #ff4655;
-  --arw-line: color-mix(in srgb, currentColor 14%, transparent);
-  --arw-dim: color-mix(in srgb, currentColor 55%, transparent);
-  height: 100%; overflow: auto; padding: 12px 12px 28px;
-  font-size: 12px;
+.arw-shell {
+  width: 100%; max-width: 1120px; margin: 0 auto;
+  display: flex; flex-direction: column; gap: 10px;
+  container-type: inline-size;
 }
-.arw-hero { position: relative; border-radius: 14px; overflow: hidden; margin-bottom: 12px; }
-.arw-hero img { display: block; width: 100%; aspect-ratio: 16 / 7; object-fit: cover; }
-.arw-hero::after {
-  content: ""; position: absolute; inset: 0;
-  background: linear-gradient(to top, rgba(6,8,13,.94) 4%, rgba(6,8,13,.45) 46%, rgba(6,8,13,.1) 78%);
+.arw-bar {
+  display: flex; align-items: center; gap: 6px;
 }
-.arw-hero-body { position: absolute; inset: auto 0 0 0; padding: 12px 13px; z-index: 1; color: #eef1f7; }
-.arw-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 7px; }
-.arw-chip {
-  padding: 2px 7px; border-radius: 6px; font-size: 10px; font-weight: 700;
-  background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.18);
-}
-.arw-chip-hot { background: var(--arw-coral); border-color: transparent; color: #fff; }
-.arw-hero h2 { margin: 0 0 3px; font-size: 17px; line-height: 1.2; letter-spacing: -.2px; }
-.arw-hero .arw-hero-meta { font-size: 10.5px; opacity: .82; }
-.arw-hero-actions { display: flex; gap: 6px; margin-top: 9px; }
-.arw-btn {
-  appearance: none; cursor: pointer; font: inherit; font-size: 11px; font-weight: 700;
-  padding: 6px 11px; border-radius: 8px; border: 1px solid transparent;
-  background: rgba(255,255,255,.14); color: #eef1f7;
-}
-.arw-btn:hover { background: rgba(255,255,255,.22); }
-.arw-btn-primary { background: var(--arw-coral); color: #fff; }
-.arw-btn-primary:hover { background: #ff5b69; }
-.arw-btn-quiet { background: transparent; border-color: var(--arw-line); color: inherit; }
-.arw-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 11px; }
-.arw-pill {
-  appearance: none; cursor: pointer; font: inherit; font-size: 11px; font-weight: 600;
-  padding: 5px 9px; border-radius: 8px; border: 1px solid transparent;
-  background: transparent; color: var(--arw-dim);
-}
-.arw-pill:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
-.arw-pill[data-on="1"] { background: color-mix(in srgb, currentColor 12%, transparent); color: inherit; border-color: var(--arw-line); }
-.arw-pill .n { opacity: .6; margin-left: 4px; font-variant-numeric: tabular-nums; }
-.arw-spacer { flex: 1; }
 .arw-search {
-  display: flex; align-items: center; gap: 5px; padding: 5px 8px; border-radius: 8px;
-  border: 1px solid var(--arw-line);
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px;
+  height: 32px; padding: 0 8px 0 9px;
+  border: 1px solid var(--ar-line); border-radius: 9px;
+  background: var(--ar-card); color: var(--ar-muted);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
+.arw-search:focus-within { border-color: var(--ar-coral); box-shadow: 0 0 0 3px var(--ar-coral-soft); color: var(--ar-ink); }
 .arw-search input {
-  appearance: none; border: 0; outline: none; background: transparent; color: inherit;
-  font: inherit; font-size: 11px; width: 108px;
+  flex: 1 1 auto; min-width: 0; border: 0; outline: 0; background: transparent;
+  color: var(--ar-ink); font-family: inherit; font-size: 11.5px;
 }
+.arw-search input::placeholder { color: var(--ar-faint); }
+.arw-search-clear {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; padding: 0; border: 0; border-radius: 5px;
+  background: transparent; color: var(--ar-faint); cursor: pointer;
+}
+.arw-search-clear:hover { background: var(--ar-hover); color: var(--ar-ink); }
+.arw-tool-btn {
+  display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px;
+  height: 32px; padding: 0 9px; border: 1px solid var(--ar-line); border-radius: 9px;
+  background: var(--ar-card); color: var(--ar-muted);
+  font-family: inherit; font-size: 11px; font-weight: 500; white-space: nowrap; cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+.arw-tool-btn:hover { border-color: var(--ar-line-2); background: var(--ar-hover); color: var(--ar-ink); }
+.arw-tool-btn.is-icon { width: 32px; padding: 0; justify-content: center; }
+
+.arw-filters {
+  display: flex; align-items: center; gap: 4px; flex-wrap: nowrap;
+  overflow-x: auto; padding-bottom: 2px; scrollbar-width: none;
+}
+.arw-filters::-webkit-scrollbar { display: none; }
+.arw-pill {
+  display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px;
+  padding: 4px 9px; border: 1px solid var(--ar-line); border-radius: 999px;
+  background: var(--ar-card); color: var(--ar-muted);
+  font-family: inherit; font-size: 11px; font-weight: 500; white-space: nowrap; cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+.arw-pill:hover { border-color: var(--ar-line-2); color: var(--ar-ink); }
+.arw-pill[data-on="1"] {
+  border-color: var(--ar-coral-line); background: var(--ar-coral-soft); color: var(--ar-coral-ink); font-weight: 600;
+}
+.arw-pill .n {
+  font-family: ${MONO}; font-size: 9.5px; font-variant-numeric: tabular-nums; opacity: 0.72;
+}
+
+.arw-stage {
+  border: 1px solid var(--ar-line); border-radius: 13px; overflow: hidden;
+  background: var(--ar-card); box-shadow: var(--ar-shadow); animation: ar-in 0.18s ease both;
+}
+.arw-stage-video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
+.arw-stage-body { padding: 9px 11px 10px; display: flex; flex-direction: column; gap: 7px; }
+.arw-stage-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.arw-stage-title {
+  margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12.5px; font-weight: 700; color: var(--ar-ink);
+}
+.arw-stage-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 5px; }
+.arw-stage-meta {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
+  color: var(--ar-faint); font-family: ${MONO}; font-size: 10px; font-variant-numeric: tabular-nums;
+}
+.arw-jumps {
+  display: flex; flex-wrap: wrap; gap: 5px; padding-top: 2px;
+}
+.arw-jump {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
+  padding: 3px 8px; border: 1px solid var(--ar-line); border-radius: 7px;
+  background: var(--ar-field); color: var(--ar-ink-2);
+  font-family: inherit; font-size: 10.5px; cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+.arw-jump:hover { border-color: var(--ar-coral-line); background: var(--ar-coral-soft); color: var(--ar-coral-ink); }
+.arw-jump-t { font-family: ${MONO}; font-size: 9.5px; font-weight: 600; color: var(--ar-coral-ink); font-variant-numeric: tabular-nums; }
+.arw-jump-v { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 120px; }
+
 .arw-grid {
-  display: grid; gap: 9px;
-  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  display: grid; gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
 }
-.arw-grid[data-view="thumb"] { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
 .arw-card {
-  position: relative; border-radius: 10px; overflow: hidden; cursor: pointer;
-  aspect-ratio: 2 / 3; border: 1px solid var(--arw-line); background: rgba(0,0,0,.25);
-  transition: transform 200ms cubic-bezier(.22,1,.36,1), border-color 160ms;
+  display: flex; flex-direction: column; overflow: hidden;
+  border: 1px solid var(--ar-line); border-radius: 11px;
+  background: var(--ar-card); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  cursor: pointer; text-align: left;
+  transition: transform 0.18s cubic-bezier(.22,1,.36,1), border-color 0.15s ease, box-shadow 0.15s ease;
 }
-.arw-grid[data-view="thumb"] .arw-card { aspect-ratio: 16 / 9; }
-.arw-card:hover { transform: translateY(-3px); border-color: color-mix(in srgb, currentColor 34%, transparent); }
-.arw-card img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 58% center; }
-.arw-grid[data-view="thumb"] .arw-card img { object-position: center; }
-.arw-card::before {
-  content: ""; position: absolute; inset: 0;
-  background: linear-gradient(to top, rgba(6,8,13,.96) 2%, rgba(6,8,13,.5) 36%, rgba(6,8,13,.06) 64%);
+.arw-card:hover { transform: translateY(-2px); border-color: var(--ar-line-2); box-shadow: var(--ar-shadow); }
+.arw-card[data-active="1"] { border-color: var(--ar-coral); box-shadow: 0 0 0 2px var(--ar-coral-soft); }
+.arw-thumb {
+  position: relative; width: 100%; aspect-ratio: 16 / 9; overflow: hidden;
+  background: linear-gradient(135deg, #1b2232, #0d1118);
 }
-.arw-card-top { position: absolute; top: 6px; left: 6px; right: 6px; display: flex; justify-content: space-between; gap: 4px; }
-.arw-card-left { display: flex; align-items: center; gap: 4px; }
+.arw-thumb img {
+  display: block; width: 100%; height: 100%; object-fit: cover;
+  transition: transform 0.28s cubic-bezier(.22,1,.36,1);
+}
+.arw-card:hover .arw-thumb img { transform: scale(1.03); }
+.arw-thumb::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(to bottom, rgba(6,8,13,.38) 0%, transparent 40%, rgba(6,8,13,.45) 100%);
+}
+.arw-play-veil {
+  position: absolute; inset: 0; z-index: 1; display: grid; place-items: center;
+  opacity: 0; transition: opacity 0.16s ease; pointer-events: none;
+}
+.arw-card:hover .arw-play-veil, .arw-card[data-active="1"] .arw-play-veil { opacity: 1; }
+.arw-play-dot {
+  width: 30px; height: 30px; border-radius: 999px; display: grid; place-items: center;
+  background: rgba(15, 23, 42, 0.72); color: #fff;
+  backdrop-filter: blur(4px); border: 1px solid rgba(255, 255, 255, 0.25);
+  padding-left: 2px;
+}
+.arw-card[data-active="1"] .arw-play-dot { background: var(--ar-coral); border-color: transparent; }
+
+.arw-card-top {
+  position: absolute; top: 5px; left: 5px; right: 5px; z-index: 2;
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 4px;
+}
 .arw-badge {
-  padding: 2px 6px; border-radius: 5px; font-size: 9.5px; font-weight: 800; letter-spacing: .3px;
-  background: rgba(0,0,0,.66); color: #eaeef6; border: 1px solid rgba(255,255,255,.16);
+  padding: 1.5px 5.5px; border-radius: 5px; font-family: ${MONO}; font-size: 9px; font-weight: 700;
+  letter-spacing: 0.03em; line-height: 1.4;
+  background: rgba(11, 14, 20, 0.76); color: #f1f5f9;
+  backdrop-filter: blur(4px); border: 1px solid rgba(255, 255, 255, 0.16);
 }
-.arw-badge[data-tier="ace"] { color: #ffb3bb; border-color: rgba(255,70,85,.5); }
-.arw-badge[data-unknown="1"] { color: rgba(255,255,255,.5); }
-.arw-card-right { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
-.arw-dur { padding: 2px 5px; border-radius: 5px; font-size: 9.5px; font-weight: 700; background: rgba(0,0,0,.66); color: #fff; }
-.arw-var { padding: 1px 5px; border-radius: 5px; font-size: 9px; font-weight: 700; background: rgba(255,70,85,.24); color: #ffc7cc; }
-.arw-card-foot { position: absolute; inset: auto 0 0 0; padding: 7px 8px 8px; color: #eef1f7; }
-.arw-card-foot h4 { margin: 0; font-size: 11px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.arw-card-foot .m { margin-top: 2px; font-size: 9.5px; opacity: .78; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.arw-badge[data-tier="ace"] { background: linear-gradient(135deg, #ff4655, #d92d3c); color: #fff; border-color: transparent; }
+.arw-badge[data-tier="4k"] { background: rgba(217, 119, 6, 0.88); color: #fff; border-color: transparent; }
+.arw-badge[data-tier="3k"] { background: rgba(14, 165, 233, 0.85); color: #fff; border-color: transparent; }
+.arw-badge[data-unknown="1"] { color: rgba(241, 245, 249, 0.72); }
+
 .arw-fav {
-  appearance: none; cursor: pointer; width: 20px; height: 20px; border-radius: 5px;
-  display: grid; place-items: center; padding: 0;
-  border: 1px solid rgba(255,255,255,.16); background: rgba(0,0,0,.5); color: rgba(255,255,255,.72);
-  opacity: 0; transition: opacity 140ms;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; padding: 0; border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.18); background: rgba(11, 14, 20, 0.62);
+  color: rgba(255, 255, 255, 0.8); cursor: pointer;
+  opacity: 0; transition: opacity 0.14s ease, color 0.14s ease, background-color 0.14s ease;
 }
-.arw-card:hover .arw-fav { opacity: 1; }
-.arw-fav[data-on="1"] { opacity: 1; color: #f5c04a; border-color: rgba(245,192,74,.45); background: rgba(245,192,74,.16); }
-.arw-fav svg { width: 11px; height: 11px; }
-.arw-stage { border-radius: 14px; overflow: hidden; border: 1px solid var(--arw-line); margin-bottom: 12px; background: #000; }
-.arw-stage video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
-.arw-stage-bar {
-  display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between;
-  padding: 8px 10px; background: color-mix(in srgb, currentColor 6%, transparent);
+.arw-card:hover .arw-fav, .arw-row:hover .arw-fav, .arw-fav[data-on="1"] { opacity: 1; }
+.arw-fav[data-on="1"] { color: #fbbf24; border-color: rgba(251, 191, 36, 0.45); background: rgba(251, 191, 36, 0.18); }
+.arw-fav[data-on="1"] svg { fill: currentColor; }
+
+.arw-dur {
+  position: absolute; right: 5px; bottom: 5px; z-index: 2;
+  padding: 1px 5px; border-radius: 4px;
+  background: rgba(11, 14, 20, 0.78); color: #fff;
+  font-family: ${MONO}; font-size: 9px; font-weight: 600; font-variant-numeric: tabular-nums;
 }
-.arw-stage-bar .t { font-size: 11.5px; font-weight: 700; }
-.arw-stage-meta { display: flex; flex-wrap: wrap; gap: 10px; padding: 8px 10px; font-size: 10.5px; opacity: .8; }
-.arw-empty { padding: 26px 14px; text-align: center; border: 1px dashed var(--arw-line); border-radius: 12px; }
-.arw-empty p { margin: 4px 0 10px; font-size: 11px; opacity: .7; }
-.arw-note { margin-top: 10px; font-size: 10px; line-height: 1.6; opacity: .55; }
+.arw-var {
+  position: absolute; left: 5px; bottom: 5px; z-index: 2;
+  padding: 1px 5px; border-radius: 4px;
+  background: rgba(255, 70, 85, 0.85); color: #fff;
+  font-size: 8.5px; font-weight: 700;
+}
+.arw-info {
+  padding: 7px 8px 8px; display: flex; flex-direction: column; gap: 2px; min-width: 0;
+}
+.arw-info-title {
+  margin: 0; font-size: 11px; font-weight: 600; color: var(--ar-ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.arw-info-meta {
+  display: flex; align-items: center; gap: 5px;
+  color: var(--ar-faint); font-family: ${MONO}; font-size: 9.5px; font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+.arw-list { display: flex; flex-direction: column; gap: 6px; }
+.arw-row {
+  display: flex; align-items: center; gap: 9px; padding: 6px;
+  border: 1px solid var(--ar-line); border-radius: 10px;
+  background: var(--ar-card); cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.arw-row:hover { border-color: var(--ar-line-2); background: var(--ar-hover); }
+.arw-row[data-active="1"] { border-color: var(--ar-coral); box-shadow: 0 0 0 2px var(--ar-coral-soft); }
+.arw-row-thumb {
+  position: relative; flex: 0 0 auto; width: 92px; aspect-ratio: 16 / 9;
+  border-radius: 7px; overflow: hidden; background: linear-gradient(135deg, #1b2232, #0d1118);
+}
+.arw-row-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.arw-row-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.arw-row-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.arw-row-fav {
+  position: static; opacity: 0.45; border-color: var(--ar-line);
+  background: transparent; color: var(--ar-faint); flex: 0 0 auto;
+}
+.arw-row-fav:hover { opacity: 1; color: var(--ar-ink); }
+.arw-row-fav[data-on="1"] { opacity: 1; }
+
+.arw-empty {
+  padding: 26px 14px; text-align: center; border: 1px dashed var(--ar-line-2);
+  border-radius: 12px; background: var(--ar-card); color: var(--ar-ink-2);
+}
+.arw-empty p { margin: 4px 0 10px; font-size: 11px; color: var(--ar-faint); }
+.arw-note {
+  margin: 0; padding: 0 2px; color: var(--ar-faint); font-size: 10px; line-height: 1.55;
+}
+
+@container (min-width: 560px) {
+  .arw-grid { grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); gap: 10px; }
+}
+@container (max-width: 320px) {
+  .arw-grid { grid-template-columns: minmax(0, 1fr); }
+}
 `
 
     const WALL_FAV_KEY = 'autoreel.wall.favs'
@@ -1160,7 +1267,7 @@ window.__ModuleLoader__.load({
       try { localStorage.setItem(WALL_FAV_KEY, JSON.stringify([...set])) } catch {}
     }
 
-    /** 2026.11.21 - 23.24.02.04 → 11月21日 23:24（拿不到地图/特工名，就把已有信息排好看点） */
+    /** 2026.11.21 - 23.24.02.04 → 11月21日 23:24 */
     function wallTitle (stem) {
       const m = /(\d{4})\.(\d{2})\.(\d{2})\s*-\s*(\d{2})\.(\d{2})/.exec(String(stem ?? ''))
       if (!m) return String(stem ?? '')
@@ -1172,10 +1279,10 @@ window.__ModuleLoader__.load({
       return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
     }
 
-    function wallBadge (item) {
+    function wallBadge (item, t) {
       if (item.tierLabel) return { text: item.tierLabel, tier: item.tier, unknown: false }
-      if (typeof item.kills === 'number') return { text: `${item.kills} 杀`, tier: null, unknown: false }
-      return { text: '待分析', tier: null, unknown: true }
+      if (typeof item.kills === 'number') return { text: t('wall.badge.kills').replace('{n}', String(item.kills)), tier: null, unknown: false }
+      return { text: t('wall.badge.unknown'), tier: null, unknown: true }
     }
 
     const WALL_FILTERS = [
@@ -1186,7 +1293,10 @@ window.__ModuleLoader__.load({
       { key: 'fav', label: 'wall.filter.fav', test: (i, favSet) => favSet.has(i.id) }
     ]
 
-    function AutoReelWall ({ t }) {
+    function AutoReelWall ({ t, embedded = false }) {
+      const [theme, setTheme] = useState(() => {
+        try { return localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light' } catch { return 'light' }
+      })
       const [data, setData] = useState(null)
       const [loading, setLoading] = useState(true)
       const [error, setError] = useState(null)
@@ -1194,9 +1304,15 @@ window.__ModuleLoader__.load({
       const [filter, setFilter] = useState('all')
       const [query, setQuery] = useState('')
       const [sort, setSort] = useState('new')
-      const [view, setView] = useState('poster')
+      const [view, setView] = useState('grid')
       const [activeId, setActiveId] = useState(null)
       const [favs, setFavs] = useState(wallLoadFavs)
+      const videoRef = useRef(null)
+
+      useEffect(() => {
+        if (embedded) return
+        try { localStorage.setItem(THEME_KEY, theme) } catch {}
+      }, [theme, embedded])
 
       useEffect(() => {
         let alive = true
@@ -1254,9 +1370,14 @@ window.__ModuleLoader__.load({
         }).catch(() => {})
       }, [])
 
-      const summary = (data && data.summary) || { reels: 0, kills: 0, unanalyzed: 0 }
-      const heroItem = active || visible[0] || items[0] || null
+      const seekToKill = useCallback((timeInReel) => {
+        const el = videoRef.current
+        if (!el || !Number.isFinite(timeInReel)) return
+        el.currentTime = Math.max(0, timeInReel - 1.5)
+        el.play().catch(() => {})
+      }, [])
 
+      const summary = (data && data.summary) || { reels: 0, kills: 0, unanalyzed: 0 }
       const counts = {
         all: items.length,
         '5k': items.filter((i) => (i.kills ?? 0) >= 5).length,
@@ -1265,62 +1386,89 @@ window.__ModuleLoader__.load({
         fav: items.filter((i) => favs.has(i.id)).length
       }
 
-      if (loading && !data) {
-        return h('div', { className: 'arw' }, h('div', { className: 'arw-empty' }, t('wall.loading')))
-      }
-      if (error) {
-        return h('div', { className: 'arw' },
-          h('div', { className: 'arw-empty' },
-            h('div', null, error),
-            h('p', null, data ? '' : t('wall.errorHint')),
-            h('button', { type: 'button', className: 'arw-btn', onClick: () => setTick((v) => v + 1) }, t('wall.retry'))
-          )
+      const wrap = (content) => embedded
+        ? h('div', { className: 'arw-shell' }, h('style', null, WALL_CSS), content)
+        : h('div', { className: 'ar-root', 'data-theme': theme },
+          h('style', null, PANEL_CSS + WALL_CSS),
+          h('div', { className: 'arw-shell' }, content)
         )
-      }
-      if (items.length === 0) {
-        return h('div', { className: 'arw' },
-          h('div', { className: 'arw-empty' },
-            h('strong', null, t('wall.empty')),
-            h('p', null, t('wall.emptyHint')),
-            h('button', { type: 'button', className: 'arw-btn', onClick: () => setTick((v) => v + 1) }, t('wall.retry'))
-          )
-        )
-      }
 
-      const heroBadge = heroItem ? wallBadge(heroItem) : null
-      const hero = heroItem && h('section', { className: 'arw-hero' },
-        heroItem.posterUrl
-          ? h('img', { src: heroItem.posterUrl, alt: '' })
-          : h('div', { style: { aspectRatio: '16 / 7', background: 'linear-gradient(135deg,#1c2434,#0d1219)' } }),
-        h('div', { className: 'arw-hero-body' },
-          h('div', { className: 'arw-chips' },
-            heroBadge && h('span', { className: 'arw-chip arw-chip-hot', key: 'b' }, heroBadge.text),
-            heroItem.resolution && h('span', { className: 'arw-chip', key: 'r' }, `${heroItem.resolution} · ${heroItem.fps}fps`),
-            h('span', { className: 'arw-chip', key: 'd' }, `${(heroItem.duration || 0).toFixed(1)}s`),
-            heroItem.variant && h('span', { className: 'arw-chip', key: 'v' }, heroItem.variant)
+      const header = !embedded && h('header', { className: 'ar-head' },
+        h('div', { className: 'ar-brand' },
+          h('div', { className: 'ar-mark' },
+            h(Icon, { name: 'film', size: 17, strokeWidth: 2.2 }),
+            h('span', { className: 'ar-mark-dot' }, h('i', null))
           ),
-          h('h2', null, wallTitle(heroItem.stem), active ? null : h('span', { style: { fontSize: '10.5px', opacity: .7, marginLeft: 6 } }, t('wall.latest'))),
-          h('div', { className: 'arw-hero-meta' },
-            [heroItem.stem, `${heroItem.sizeMb} MB`, heroItem.localId || ''].filter(Boolean).join(' · ')
-          ),
-          h('div', { className: 'arw-hero-actions' },
-            h('button', {
-              type: 'button',
-              className: 'arw-btn arw-btn-primary',
-              onClick: () => setActiveId(heroItem.id)
-            }, t('wall.play')),
-            h('button', {
-              type: 'button',
-              className: 'arw-btn',
-              onClick: () => reveal(heroItem)
-            }, t('wall.reveal'))
+          h('div', { className: 'ar-brand-text' },
+            h('div', { className: 'ar-brand-row' },
+              h('h1', { className: 'ar-title' }, t('wall.tab')),
+              h('span', { className: 'ar-badge' }, `${summary.reels} ${t('wall.footer.reels')}`)
+            ),
+            h('p', { className: 'ar-subtitle' },
+              `${summary.kills} ${t('wall.footer.kills')}` +
+              (summary.unanalyzed > 0 ? ` · ${summary.unanalyzed} ${t('wall.footer.unknown')}` : '')
+            )
           )
+        ),
+        h('div', { className: 'ar-head-actions' },
+          h('button', {
+            type: 'button',
+            className: 'ar-icon-btn',
+            title: t('wall.refresh'),
+            'aria-label': t('wall.refresh'),
+            onClick: () => setTick((v) => v + 1)
+          }, h(Icon, { name: 'refresh-cw', size: 14, className: loading ? 'ar-spin' : '' })),
+          h('button', {
+            type: 'button',
+            className: 'ar-icon-btn',
+            title: t('theme.toggle'),
+            'aria-label': t('theme.toggle'),
+            'aria-pressed': theme === 'dark' ? 'true' : 'false',
+            onClick: () => setTheme(theme === 'dark' ? 'light' : 'dark')
+          }, h(Icon, { name: theme === 'dark' ? 'sun' : 'moon', size: 15 }))
         )
       )
 
+      if (loading && !data) {
+        return wrap(h(React.Fragment, null, header,
+          h('div', { className: 'ar-card ar-loading' },
+            h(Icon, { name: 'loader', size: 15, className: 'ar-spin' }),
+            h('span', null, t('wall.loading'))
+          )
+        ))
+      }
+      if (error) {
+        return wrap(h(React.Fragment, null, header,
+          h('div', { className: 'arw-empty' },
+            h('strong', null, error),
+            h('p', null, data ? '' : t('wall.errorHint')),
+            h('button', { type: 'button', className: 'ar-ghost', onClick: () => setTick((v) => v + 1) },
+              h(Icon, { name: 'rotate-ccw', size: 12 }), t('wall.retry')
+            )
+          )
+        ))
+      }
+      if (items.length === 0) {
+        return wrap(h(React.Fragment, null, header,
+          h('div', { className: 'arw-empty' },
+            h('strong', null, t('wall.empty')),
+            h('p', null, t('wall.emptyHint')),
+            h('button', { type: 'button', className: 'ar-ghost', onClick: () => setTick((v) => v + 1) },
+              h(Icon, { name: 'refresh-cw', size: 12 }), t('wall.retry')
+            )
+          )
+        ))
+      }
+
+      const activeJumps = active && Array.isArray(active.killEvents)
+        ? active.killEvents.filter((k) => Number.isFinite(k.timeInReel))
+        : []
+
       const stage = active && h('section', { className: 'arw-stage' },
         h('video', {
+          ref: videoRef,
           key: active.id,
+          className: 'arw-stage-video',
           src: active.mediaUrl,
           poster: active.posterUrl || undefined,
           controls: true,
@@ -1328,120 +1476,188 @@ window.__ModuleLoader__.load({
           playsInline: true,
           preload: 'metadata'
         }),
-        h('div', { className: 'arw-stage-bar' },
-          h('span', { className: 't' }, `${wallTitle(active.stem)}${active.variant ? ` · ${active.variant}` : ''}`),
-          h('span', { style: { display: 'flex', gap: 6 } },
-            h('button', { type: 'button', className: 'arw-btn arw-btn-quiet', onClick: () => reveal(active) }, t('wall.reveal')),
-            h('button', { type: 'button', className: 'arw-btn arw-btn-quiet', onClick: () => setActiveId(null) }, t('wall.close'))
+        h('div', { className: 'arw-stage-body' },
+          h('div', { className: 'arw-stage-head' },
+            h('h2', { className: 'arw-stage-title', title: active.stem },
+              `${wallTitle(active.stem)}${active.variant ? ` · ${active.variant}` : ''}`
+            ),
+            h('div', { className: 'arw-stage-actions' },
+              h('button', { type: 'button', className: 'ar-ghost', onClick: () => reveal(active) },
+                h(Icon, { name: 'folder-open', size: 12 }), t('wall.reveal')
+              ),
+              h('button', {
+                type: 'button',
+                className: 'ar-icon-btn',
+                style: { width: 26, height: 26, borderRadius: 7 },
+                title: t('wall.close'),
+                'aria-label': t('wall.close'),
+                onClick: () => setActiveId(null)
+              }, h(Icon, { name: 'x', size: 13 }))
+            )
+          ),
+          h('div', { className: 'arw-stage-meta' },
+            active.resolution && h('span', null, `${active.resolution} @${active.fps}`),
+            h('span', null, `${(active.duration || 0).toFixed(1)}s`),
+            h('span', null, `${active.sizeMb} MB`),
+            typeof active.kills === 'number'
+              ? h('span', null, t('wall.stage.killsSegs').replace('{k}', String(active.kills)).replace('{s}', String(active.segments ?? 0)))
+              : h('span', null, t('wall.unanalyzed'))
+          ),
+          activeJumps.length > 0 && h('div', { className: 'arw-jumps', title: t('wall.killsJump') },
+            activeJumps.map((k, idx) => h('button', {
+              key: `${k.timeInReel}-${idx}`,
+              type: 'button',
+              className: 'arw-jump',
+              onClick: () => seekToKill(k.timeInReel)
+            },
+            h('span', { className: 'arw-jump-t' }, `${Number(k.timeInReel).toFixed(1)}s`),
+            k.victim ? h('span', { className: 'arw-jump-v' }, k.victim) : null
+            ))
           )
-        ),
-        h('div', { className: 'arw-stage-meta' },
-          h('span', null, `${active.width}×${active.height} @${active.fps}`),
-          h('span', null, `${(active.duration || 0).toFixed(2)}s`),
-          h('span', null, `${active.sizeMb} MB`),
-          typeof active.kills === 'number' ? h('span', null, `${active.kills} 杀 / ${active.segments} 段`) : h('span', null, t('wall.unanalyzed')),
-          active.victims && active.victims.length > 0 ? h('span', null, active.victims.join('、')) : null
         )
       )
 
-      const toolbar = h('div', { className: 'arw-toolbar' },
-        ...WALL_FILTERS.map((f) => h('button', {
-          key: f.key,
-          type: 'button',
-          className: 'arw-pill',
-          'data-on': filter === f.key ? '1' : '0',
-          onClick: () => setFilter(f.key)
-        }, t(f.label), h('span', { className: 'n' }, counts[f.key]))),
-        h('span', { className: 'arw-spacer' }),
-        h('label', { className: 'arw-search' },
-          h('input', {
-            type: 'search',
-            value: query,
-            placeholder: t('wall.search'),
-            onChange: (e) => setQuery(e.target.value)
-          })
+      const controls = h(React.Fragment, null,
+        h('div', { className: 'arw-bar' },
+          h('label', { className: 'arw-search' },
+            h(Icon, { name: 'search', size: 13 }),
+            h('input', {
+              type: 'text',
+              value: query,
+              placeholder: t('wall.search'),
+              onChange: (e) => setQuery(e.target.value)
+            }),
+            query && h('button', {
+              type: 'button',
+              className: 'arw-search-clear',
+              'aria-label': t('wall.clearFilters'),
+              onClick: () => setQuery('')
+            }, h(Icon, { name: 'x', size: 12 }))
+          ),
+          h('button', {
+            type: 'button',
+            className: 'arw-tool-btn',
+            onClick: () => setSort(sort === 'new' ? 'long' : sort === 'long' ? 'kills' : 'new')
+          }, h(Icon, { name: 'arrow-up-down', size: 12 }), t(`wall.sort.${sort}`)),
+          h('button', {
+            type: 'button',
+            className: 'arw-tool-btn is-icon',
+            title: view === 'grid' ? t('wall.view.list') : t('wall.view.grid'),
+            'aria-label': view === 'grid' ? t('wall.view.list') : t('wall.view.grid'),
+            onClick: () => setView(view === 'grid' ? 'list' : 'grid')
+          }, h(Icon, { name: view === 'grid' ? 'list' : 'layout-grid', size: 14 })),
+          embedded && h('button', {
+            type: 'button',
+            className: 'arw-tool-btn is-icon',
+            title: t('wall.refresh'),
+            'aria-label': t('wall.refresh'),
+            onClick: () => setTick((v) => v + 1)
+          }, h(Icon, { name: 'refresh-cw', size: 13, className: loading ? 'ar-spin' : '' }))
         ),
-        h('button', {
-          type: 'button',
-          className: 'arw-pill',
-          onClick: () => setSort(sort === 'new' ? 'long' : sort === 'long' ? 'kills' : 'new')
-        }, t(`wall.sort.${sort}`)),
-        h('button', {
-          type: 'button',
-          className: 'arw-pill',
-          'data-on': view === 'thumb' ? '1' : '0',
-          onClick: () => setView(view === 'poster' ? 'thumb' : 'poster')
-        }, view === 'poster' ? t('wall.view.poster') : t('wall.view.thumb')),
-        h('button', {
-          type: 'button',
-          className: 'arw-pill',
-          onClick: () => setTick((v) => v + 1)
-        }, t('wall.refresh'))
+        h('div', { className: 'arw-filters' },
+          ...WALL_FILTERS.map((f) => h('button', {
+            key: f.key,
+            type: 'button',
+            className: 'arw-pill',
+            'data-on': filter === f.key ? '1' : '0',
+            onClick: () => setFilter(f.key)
+          }, t(f.label), h('span', { className: 'n' }, counts[f.key])))
+        )
       )
 
-      const cards = visible.map((item) => {
-        const badge = wallBadge(item)
+      const renderCard = (item) => {
+        const badge = wallBadge(item, t)
         const fav = favs.has(item.id)
-        const meta = [`${(item.duration || 0).toFixed(1)}s`, `${item.sizeMb} MB`]
-        if (typeof item.kills === 'number') meta.push(`${item.kills} 杀`)
+        const isActive = active && active.id === item.id
+        const meta = [`${item.sizeMb} MB`]
+        if (item.resolution) meta.unshift(item.resolution)
+        if (typeof item.kills === 'number') meta.push(t('wall.badge.kills').replace('{n}', String(item.kills)))
+        const onPick = () => setActiveId(isActive ? null : item.id)
+
+        if (view === 'list') {
+          return h('article', {
+            key: item.id,
+            className: 'arw-row',
+            'data-active': isActive ? '1' : '0',
+            role: 'button',
+            tabIndex: 0,
+            title: item.stem,
+            onClick: onPick,
+            onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onPick() } }
+          },
+          h('div', { className: 'arw-row-thumb' },
+            item.posterUrl ? h('img', { src: item.posterUrl, alt: '', loading: 'lazy' }) : null,
+            h('span', { className: 'arw-dur' }, wallClock(item.duration))
+          ),
+          h('div', { className: 'arw-row-main' },
+            h('div', { className: 'arw-row-top' },
+              h('h4', { className: 'arw-info-title' }, wallTitle(item.stem)),
+              h('span', { className: 'arw-badge', 'data-tier': badge.tier || '', 'data-unknown': badge.unknown ? '1' : '0' }, badge.text)
+            ),
+            h('div', { className: 'arw-info-meta' }, [item.variant, ...meta].filter(Boolean).join(' · '))
+          ),
+          h('button', {
+            type: 'button',
+            className: 'arw-fav arw-row-fav',
+            'data-on': fav ? '1' : '0',
+            title: t('wall.fav'),
+            'aria-label': t('wall.fav'),
+            onClick: (e) => { e.stopPropagation(); toggleFav(item.id) }
+          }, h(Icon, { name: 'star', size: 12 })))
+        }
+
         return h('article', {
           key: item.id,
           className: 'arw-card',
+          'data-active': isActive ? '1' : '0',
           role: 'button',
           tabIndex: 0,
           title: item.stem,
-          onClick: () => setActiveId(item.id),
-          onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setActiveId(item.id) } }
+          onClick: onPick,
+          onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onPick() } }
         },
-        item.posterUrl ? h('img', { src: item.posterUrl, alt: '', loading: 'lazy' }) : null,
-        h('div', { className: 'arw-card-top' },
-          h('div', { className: 'arw-card-left' },
+        h('div', { className: 'arw-thumb' },
+          item.posterUrl ? h('img', { src: item.posterUrl, alt: '', loading: 'lazy' }) : null,
+          h('div', { className: 'arw-play-veil' },
+            h('span', { className: 'arw-play-dot' }, h(Icon, { name: 'play', size: 13 }))
+          ),
+          h('div', { className: 'arw-card-top' },
             h('span', { className: 'arw-badge', 'data-tier': badge.tier || '', 'data-unknown': badge.unknown ? '1' : '0' }, badge.text),
             h('button', {
               type: 'button',
               className: 'arw-fav',
               'data-on': fav ? '1' : '0',
               title: t('wall.fav'),
+              'aria-label': t('wall.fav'),
               onClick: (e) => { e.stopPropagation(); toggleFav(item.id) }
-            }, '★')
+            }, h(Icon, { name: 'star', size: 12 }))
           ),
-          h('div', { className: 'arw-card-right' },
-            h('span', { className: 'arw-dur' }, wallClock(item.duration)),
-            item.variant ? h('span', { className: 'arw-var' }, item.variant) : null
-          )
+          item.variant ? h('span', { className: 'arw-var' }, item.variant) : null,
+          h('span', { className: 'arw-dur' }, wallClock(item.duration))
         ),
-        h('div', { className: 'arw-card-foot' },
-          h('h4', null, wallTitle(item.stem)),
-          h('div', { className: 'm' }, meta.join(' · '))
+        h('div', { className: 'arw-info' },
+          h('h4', { className: 'arw-info-title' }, wallTitle(item.stem)),
+          h('div', { className: 'arw-info-meta' }, meta.join(' · '))
         ))
-      })
+      }
+
+      const gallery = visible.length === 0
+        ? h('div', { className: 'arw-empty' },
+          h('strong', null, t('wall.noMatch')),
+          h('p', null, t('wall.noMatchHint')),
+          h('button', {
+            type: 'button',
+            className: 'ar-ghost',
+            onClick: () => { setFilter('all'); setQuery('') }
+          }, t('wall.clearFilters'))
+        )
+        : h('div', { className: view === 'list' ? 'arw-list' : 'arw-grid' }, ...visible.map(renderCard))
 
       const note = (data && data.hasPartialData)
         ? h('p', { className: 'arw-note' }, t('wall.partialNote'))
         : null
 
-      return h('div', { className: 'arw' },
-        h('style', null, WALL_CSS),
-        stage,
-        hero,
-        toolbar,
-        visible.length === 0
-          ? h('div', { className: 'arw-empty' },
-            h('strong', null, t('wall.noMatch')),
-            h('p', null, t('wall.noMatchHint')),
-            h('button', {
-              type: 'button',
-              className: 'arw-btn',
-              onClick: () => { setFilter('all'); setQuery('') }
-            }, t('wall.clearFilters'))
-          )
-          : h('div', { className: 'arw-grid', 'data-view': view }, ...cards),
-        note,
-        h('p', { className: 'arw-note' },
-          `${t('wall.footer.reels')} ${summary.reels} · ${t('wall.footer.kills')} ${summary.kills}`
-          + (summary.unanalyzed > 0 ? ` · ${t('wall.footer.unknown')} ${summary.unanalyzed}` : '')
-        )
-      )
+      return wrap(h(React.Fragment, null, header, stage, controls, gallery, note))
     }
 
     function AutoReelPanel ({ t }) {
@@ -2394,7 +2610,7 @@ window.__ModuleLoader__.load({
                 }, `← ${t('wall.back')}`)
               )
             ),
-            h(AutoReelWall, { t })
+            h(AutoReelWall, { t, embedded: true })
           )
         )
       }

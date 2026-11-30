@@ -59,26 +59,3 @@ export async function latestReplay (dir) {
   if (pool.length === 0) throw new Error(`回放目录里没有录像: ${dir}`)
   return pool[0]
 }
-
-/** 列出 out/ 下已有的成片（作品库）。 */
-export async function listReels (dir) {
-  let entries
-  try {
-    entries = await readdir(dir, { withFileTypes: true })
-  } catch {
-    return []
-  }
-  const out = []
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue
-    const file = path.join(dir, entry.name, 'highlight_reel.mp4')
-    try {
-      const info = await stat(file)
-      out.push({ stem: entry.name, path: file, sizeMb: Math.round(info.size / 1024 / 1024 * 10) / 10, mtime: info.mtimeMs })
-    } catch {
-      // 该素材目录里没有成片
-    }
-  }
-  out.sort((a, b) => b.mtime - a.mtime)
-  return out
-}

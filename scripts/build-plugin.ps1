@@ -56,9 +56,8 @@ foreach ($dir in @('lib', 'locale', 'docs')) {
 
 Write-Host "[3/5] 复制引擎与二进制 ..."
 Copy-Tree (Join-Path $repo 'scripts') (Join-Path $pkg 'engine')
-# 引擎只保留两个实现与它们依赖的库；构建脚本和测试脚本不进包
+# 引擎只保留 JS 实现与它依赖的库；构建脚本和测试脚本不进包
 $engineKeep = @(
-    'highlight.ps1', 'events.ps1',
     'highlight.mjs', 'events.mjs', 'proc.mjs', 'roi.mjs', 'round.mjs'
 )
 Get-ChildItem -LiteralPath (Join-Path $pkg 'engine') -Recurse -File |
@@ -167,8 +166,7 @@ $readme = @'
 | 依赖 | 说明 |
 |---|---|
 | Windows | 仅在 Windows 上验证过 |
-| Node / Electron | 由 DSH 自带（JS 引擎默认用它跑，不用另装 node） |
-| PowerShell 7 | **可选**：只有 `engine: ps`（或 auto 回落）时才需要 pwsh 在 PATH 中 |
+| Node / Electron | 由 DSH 自带（引擎直接用它跑，不用另装 node） |
 | ffmpeg 9 | ffmpeg / ffprobe 在 PATH 中（不随包分发，约 212 MB） |
 | kfocr + 模型 | 见下一节 |
 
@@ -193,7 +191,6 @@ __MODELS_NOTE__
         outputDir: 'D:\AutoReel\out'       # 默认 %LOCALAPPDATA%\AutoReel\out
         scanFps: 2
         chunkSize: 60
-        engine: auto                       # auto | js | ps；auto 优先 js，早期失败回落 ps
         sourcePath: ''                     # 空 = 回放目录里最新一条
         pre: 3.5                           # 击杀前秒数（0-10），侧栏面板可改
         post: 1.5                          # 击杀后秒数（0-10），侧栏面板可改

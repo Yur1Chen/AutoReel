@@ -28,9 +28,7 @@
  *   --out <目录>           成片目录，默认 <repo>/out/<素材名>
  *   --work <目录>          中间产物目录，默认 <系统临时目录>/AutoReel/<素材名>
  *   --reuse                复用已有抽帧与 OCR 结果（需配合 --keep-work）
- *   --legacy-extract       每个槽位各解码一遍（旧实现，用于 A/B）
  *   --release              用 release 版 kfocr
- *   --single-ocr           每帧一个进程（旧实现，用于 A/B）
  *   --chunk-size <n>       批处理每多少次调用一个进程，默认 60
  *   --keep-work            跑完不删中间产物
  *   --machine              stdout 只输出 `HC <json>` 事件行，人读信息走 stderr
@@ -85,9 +83,7 @@ function parseArgs (argv) {
     work: undefined,
     out: undefined,
     reuse: false,
-    legacyExtract: false,
     release: false,
-    singleOcr: false,
     chunkSize: 60,
     keepWork: false,
     machine: false,
@@ -125,9 +121,7 @@ function parseArgs (argv) {
   }
   const flags = {
     '--reuse': 'reuse',
-    '--legacy-extract': 'legacyExtract',
     '--release': 'release',
-    '--single-ocr': 'singleOcr',
     '--keep-work': 'keepWork',
     '--machine': 'machine',
     '--fast-copy': 'fastCopy'
@@ -367,9 +361,9 @@ async function main () {
       }
     }
 
-    if (!opts.legacyExtract && hw === 'auto') {
+    if (hw === 'auto') {
       // 只有 keyframe 模式值得硬解；整片解码（full）在 BENCHMARKS 里实测比软解慢，
-      // 而且硬解的像素与软解不完全一致（JS 与 PS 会抽出不同的帧），所以 auto 在 full 下退回 off。
+      // 所以 auto 在 full 下退回 off。
       hw = 'off'
       if (extractMode === 'keyframe') {
         for (const kind of ['cuda', 'd3d11va']) {
@@ -381,9 +375,7 @@ async function main () {
     // 依次尝试「理想配置 → 退化配置」：硬解/跳帧失败都要能自动回退，别让用户直面黑屏
     const t0 = Date.now()
     const attempts = []
-    if (opts.legacyExtract) {
-      attempts.push({ mode: 'legacy', hw: 'off' })
-    } else if (extractMode === 'keyframe') {
+    if (extractMode === 'keyframe') {
       if (hw !== 'off') attempts.push({ mode: 'keyframe', hw })
       attempts.push({ mode: 'keyframe', hw: 'off' })
       attempts.push({ mode: 'full', hw: 'off' })
@@ -409,25 +401,13 @@ async function main () {
     for (const attempt of attempts) {
       await resetSlots()
       try {
-        if (attempt.mode === 'legacy') {
-          // 旧实现：每个槽位各跑一次 ffmpeg，每次都完整解码整片
-          for (let s = 0; s < slots.length; s++) {
-            await runProcess(opts.ffmpeg, [
-              '-y', '-v', 'error', '-i', source,
-              '-vf', `fps=${opts.scanFps},crop=${slotW}:${slotH}:${slotX}:${slots[s]}`,
-              '-compression_level', '0',
-              path.join(workDir, 'slots', String(s), '%04d.png')
-            ])
-          }
-        } else {
-          const useHw = attempt.hw !== 'off'
-          const hwArgs = useHw ? ['-hwaccel', attempt.hw, '-hwaccel_output_format', hwOutputFmt(attempt.hw)] : []
-          const skipArgs = attempt.mode === 'keyframe' ? ['-skip_frame', 'nokey'] : []
-          await runProcess(opts.ffmpeg, [
-            '-y', '-v', 'error', ...hwArgs, ...skipArgs, '-i', source,
-            '-/filter_complex', useHw ? fgHwFile : fgFile, ...mapArgs
-          ])
-        }
+        const useHw = attempt.hw !== 'off'
+        const hwArgs = useHw ? ['-hwaccel', attempt.hw, '-hwaccel_output_format', hwOutputFmt(attempt.hw)] : []
+        const skipArgs = attempt.mode === 'keyframe' ? ['-skip_frame', 'nokey'] : []
+        await runProcess(opts.ffmpeg, [
+          '-y', '-v', 'error', ...hwArgs, ...skipArgs, '-i', source,
+          '-/filter_complex', useHw ? fgHwFile : fgFile, ...mapArgs
+        ])
         if ((await countFrames()) > 0) { usedAttempt = attempt; break }
         note(`   !! ${attempt.mode}${attempt.hw !== 'off' ? `+${attempt.hw}` : ''} 没有产出帧，换下一种配置`)
       } catch (err) {
@@ -446,6 +426,19 @@ async function main () {
   note('[2/4] OCR ...')
   note(`   引擎: ${ocrExe}`)
   note(`   模型: ${modelsDir}`)
+  // M 行格式：M<TAB>分值<TAB>路径（路径允许含 TAB，所以只切前两段）
+  const parseMarkerLine = (line) => {
+    if (!line.startsWith('M\t')) return false
+    const rest = line.slice(2)
+    const tab = rest.indexOf('\t')
+    if (tab > 0) {
+      const score = Number(rest.slice(0, tab))
+      const file = rest.slice(tab + 1)
+      if (file && Number.isFinite(score)) markerMap.set(file, score)
+    }
+    return true
+  }
+
   // 缓存的是「所有识别到的行」（未按 ID 过滤），这样 --local-id auto 和换 ID 重跑都不用重跑 OCR
   const rowsFile = path.join(workDir, 'rows.json')
   const markerMap = new Map()
@@ -453,12 +446,14 @@ async function main () {
   if (opts.reuse && (await exists(rowsFile))) {
     const parsed = JSON.parse((await fs.readFile(rowsFile, 'utf8')).replace(/^\uFEFF/, ''))
     rows = Array.isArray(parsed) ? parsed : [parsed]
+    for (const r of rows) {
+      if (r.path && Number.isFinite(r.marker)) markerMap.set(r.path, r.marker)
+    }
     note(`   复用 rows.json，识别到 ${rows.length} 行`)
     emit('progress', { pct: 65, text: `复用 OCR 结果 ${rows.length} 行` })
   } else {
     const swOcr = Date.now()
     rows = []
-    let scanned = 0
 
     // 帧元数据：路径 -> (slot, t)
     const frameMeta = new Map()
@@ -481,86 +476,59 @@ async function main () {
       rows.push({ t: psRound(m.t, 2), slot: m.slot, text: p[6], score: Number(p[5]), path: file })
     }
 
-    // kfocr 的前置过滤/去重默认开着（空槽不推理、连续同帧复用上一次结果）。
-    // 关掉只用于 A/B：两者都不改变「有文本的帧」的识别结果，只省掉推理次数。
-    // 带上 --with-marker 0.5：新版 kfocr 同趟输出 M 行，免去第二次解码。
-    // 旧版 kfocr 不认这个 flag，会把它和 0.5 当成两个图片路径（多两条 [skip]，结果行不受影响），
-    // 随后走下面的 --marker 兜底；如果连 --marker 也不支持，会明确报错让人重建 kfocr。
+    // kfocr 前置过滤/去重默认开启；带上 --with-marker 0.5 同趟输出 M 行，免去二次解码。
     const ocrFlags = ['--quiet', '--models', modelsDir, '--with-marker', '0.5']
     if (!opts.prefilter) ocrFlags.push('--no-prefilter')
     if (!opts.dedup) ocrFlags.push('--no-dedup')
     const filterStats = { ran: 0, skipped: 0, empty: 0, dup: 0 }
 
-    if (opts.singleOcr) {
-      // 每帧一次进程（旧实现，用于 A/B 对比）
-      for (const file of paths) {
-        scanned++
-        const { stdout } = await runProcess(ocrExe, ['--models', modelsDir, file])
-        for (const line of stdout.split(/\r?\n/)) if (line) addRow(file, line)
-      }
-    } else {
-      // 批量：路径写进清单，一次进程内处理，模型只加载一次。
-      // 但单个长进程会随时间劣化（实测 720 帧一次跑 126-133ms/帧，拆成 6×120 只要 90ms/帧），
-      // 所以按 chunkSize 分段调用。
-      scanned = paths.length
-      const chunkCount = Math.ceil(paths.length / opts.chunkSize)
-      // 并发跑多个分块进程：单个 kfocr 实例只喂 60 张（批长拐点），此时进程内并行度用不满，
-      // 多进程才吃得下 CPU。实测 720 帧（过滤后 ~160 张推理）：1 路 13.2s → 4 路 3.8s，
-      // 且成片逐字节不变（rows 会按 (slot,t) 重排，判定不受调度顺序影响）。
-      const autoJobs = Math.max(1, Math.min(4, Math.floor((os.availableParallelism?.() ?? os.cpus().length) / 4)))
-      const jobs = Math.max(1, Math.min(opts.ocrJobs || autoJobs, chunkCount))
-      let next = 0
-      let finished = 0
-      const worker = async () => {
-        for (;;) {
-          const c = next++
-          if (c >= chunkCount) return
-          const from = c * opts.chunkSize
-          const to = Math.min(paths.length - 1, from + opts.chunkSize - 1)
-          const chunkPaths = paths.slice(from, to + 1)
-          const listFile = path.join(workDir, `ocr_list_${c}.txt`)
-          await fs.writeFile(listFile, chunkPaths.join('\n'), 'utf8')
-          const { stdout, stderr } = await runProcess(ocrExe, [...ocrFlags, '--list', listFile])
-          let cur = null
-          for (const line of stdout.split(/\r?\n/)) {
-            if (!line) continue
-            if (line.startsWith('F\t')) { cur = line.slice(2); continue }
-            // M 行：分值在前、路径在最后（路径里允许有 TAB，所以只切前两个字段）
-            if (line.startsWith('M\t')) {
-              const rest = line.slice(2)
-              const tab = rest.indexOf('\t')
-              if (tab > 0) {
-                const score = Number(rest.slice(0, tab))
-                const file = rest.slice(tab + 1)
-                if (file && Number.isFinite(score)) markerMap.set(file, score)
-              }
-              continue
-            }
-            // kfocr 只在批处理（>1 张）时输出 F 分组行；分块正好剩 1 张时行没有归属，
-            // 以前会被整块丢掉（--chunk-size 1 时全丢），这里用本块的唯一路径兜底。
-            if (!cur) {
-              if (chunkPaths.length !== 1) continue
-              cur = chunkPaths[0]
-            }
-            addRow(cur, line)
+    // 批量分块并发调用：单个长进程会随时间劣化，按 chunkSize 分段并发吃满 CPU。
+    const scanned = paths.length
+    const chunkCount = Math.ceil(paths.length / opts.chunkSize)
+    const autoJobs = Math.max(1, Math.min(4, Math.floor((os.availableParallelism?.() ?? os.cpus().length) / 4)))
+    const jobs = Math.max(1, Math.min(opts.ocrJobs || autoJobs, chunkCount))
+    let next = 0
+    let finished = 0
+    const worker = async () => {
+      for (;;) {
+        const c = next++
+        if (c >= chunkCount) return
+        const from = c * opts.chunkSize
+        const to = Math.min(paths.length - 1, from + opts.chunkSize - 1)
+        const chunkPaths = paths.slice(from, to + 1)
+        const listFile = path.join(workDir, `ocr_list_${c}.txt`)
+        await fs.writeFile(listFile, chunkPaths.join('\n'), 'utf8')
+        const { stdout, stderr } = await runProcess(ocrExe, [...ocrFlags, '--list', listFile])
+        let cur = null
+        for (const line of stdout.split(/\r?\n/)) {
+          if (!line) continue
+          if (line.startsWith('F\t')) { cur = line.slice(2); continue }
+          if (parseMarkerLine(line)) continue
+          // kfocr 只在批处理（>1 张）时输出 F 分组行；分块正好剩 1 张时用唯一路径兜底。
+          if (!cur) {
+            if (chunkPaths.length !== 1) continue
+            cur = chunkPaths[0]
           }
-          // 每个分块进程各报一条汇总（推理/跳过张数），这里加起来，避免只显示最后一块
-          for (const m of stderr.matchAll(/^\[filter\] 推理 (\d+) 张  跳过 (\d+) 张（空槽 (\d+) \/ 帧间重复 (\d+)）/gm)) {
-            filterStats.ran += Number(m[1])
-            filterStats.skipped += Number(m[2])
-            filterStats.empty += Number(m[3])
-            filterStats.dup += Number(m[4])
-          }
-          finished++
-          const done = Math.min(finished * opts.chunkSize, paths.length)
-          const pct = 10 + 55.0 * done / Math.max(1, paths.length)
-          emit('progress', { pct: psRound(pct, 1), text: `OCR ${done}/${paths.length}` })
+          addRow(cur, line)
         }
+        // 每个分块进程各报一条汇总（推理/跳过张数），这里加起来，避免只显示最后一块
+        for (const m of stderr.matchAll(/^\[filter\] 推理 (\d+) 张  跳过 (\d+) 张（空槽 (\d+) \/ 帧间重复 (\d+)）/gm)) {
+          filterStats.ran += Number(m[1])
+          filterStats.skipped += Number(m[2])
+          filterStats.empty += Number(m[3])
+          filterStats.dup += Number(m[4])
+        }
+        finished++
+        const done = Math.min(finished * opts.chunkSize, paths.length)
+        const pct = 10 + 55.0 * done / Math.max(1, paths.length)
+        emit('progress', { pct: psRound(pct, 1), text: `OCR ${done}/${paths.length}` })
       }
-      await Promise.all(Array.from({ length: jobs }, worker))
-      // 并发时行序由到达顺序决定，而这会影响「自动推断本机 ID」的平票结果；
-      // 按 (slot, t) 排一遍就回到 PS 引擎的遍历顺序，两个引擎才能稳定给出同一个 ID。
-      rows.sort((a, b) => (a.slot - b.slot) || (a.t - b.t))
+    }
+    await Promise.all(Array.from({ length: jobs }, worker))
+    // 并发时行序由到达顺序决定，按 (slot, t) 排一遍保证判定确定性。
+    rows.sort((a, b) => (a.slot - b.slot) || (a.t - b.t))
+    for (const r of rows) {
+      if (markerMap.has(r.path)) r.marker = markerMap.get(r.path)
     }
 
     await fs.writeFile(rowsFile, JSON.stringify(rows, null, 2), 'utf8')
@@ -574,9 +542,6 @@ async function main () {
   }
 
   // ── 行首金框：既用来推断本机 ID，也用来逐行否决（BUGS #1 / TODO #1）─────────
-  // 本机玩家的头像框是淡黄色：「出现在行首」= 这次击杀是本机打的，「出现在行尾」= 本机被杀。
-  // 敌方红框、队友青框都不命中这套颜色判据，所以它是「本机 ID 在杀手位」的直接证据，
-  // 比文本顺序可靠。kfocr --marker 只做像素采样（不加载模型），对「有文本的行」全量算一次。
   emit('stage', { name: 'detect', pct: 65, text: '重建击杀事件' })
   const markerPaths = [...new Set(rows.filter(r => r.text && r.path).map(r => r.path))]
   const missingMarkerPaths = markerPaths.filter(p => !markerMap.has(p))
@@ -584,15 +549,7 @@ async function main () {
     const listFile = path.join(workDir, 'marker_list.txt')
     await fs.writeFile(listFile, missingMarkerPaths.join('\n'), 'utf8')
     const { stdout } = await runProcess(ocrExe, ['--quiet', '--marker', '0.5', '--list', listFile])
-    for (const line of stdout.split(/\r?\n/)) {
-      if (!line.startsWith('M\t')) continue
-      const rest = line.slice(2)
-      const tab = rest.indexOf('\t')
-      if (tab <= 0) continue
-      const score = Number(rest.slice(0, tab))
-      const file = rest.slice(tab + 1)
-      if (file && Number.isFinite(score)) markerMap.set(file, score)
-    }
+    for (const line of stdout.split(/\r?\n/)) parseMarkerLine(line)
   }
 
   // 本地玩家 ID：显式指定，或 auto 从「行首金框」的那些行推断

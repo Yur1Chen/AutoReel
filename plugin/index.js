@@ -2,7 +2,7 @@
  * AutoReel 的 Host 半：一个工具、一个后台作业生产者、几条本机 HTTP 路由。
  *
  * 设计要点（见 docs/PLUGIN-PLAN.md）：
- * - 引擎是现有 scripts/highlight.ps1 的 -Machine 模式，本文件只解释事件；
+ * - 引擎是 scripts/highlight.mjs 的 --machine 模式，本文件只解释事件；
  * - 长任务走 ctx.jobs（有进度、可取消、不阻塞 tool 调用到底）；
  * - 浏览器侧数据走 ctx.webServer 路由（自定义 @Remote 需要 typert 代码生成，bundle 用不了）。
  */
@@ -46,7 +46,7 @@ export const name = 'auto-reel'
  * Cordis 要求声明后才能取服务（否则报 `cannot get property "..." without inject`）。
  * 三个服务都是这个 Web/Desktop 组合里的常驻项：没有它们，这个插件本来也没意义。
  */
-export const inject = ['tools', 'webServer', 'jobs', 'clientModules']
+export const inject = ['tools', 'webServer', 'jobs']
 
 function pick (value, fallback) {
   return typeof value === 'string' && value.trim() ? value.trim() : fallback
@@ -78,17 +78,10 @@ function resolveConfig (raw) {
       path.join(localAppData, 'AutoReel', 'out')
     )),
     // 打包版把引擎放在 <包>/engine，仓库版在 <repo>/scripts。
-    // scriptPath 是 PS 回落引擎；engineScript 是默认的 JS 引擎（不需要 PowerShell）。
-    scriptPath: pick(c.scriptPath, firstExisting(
-      [path.join(HERE, 'engine', 'highlight.ps1'), path.join(REPO, 'scripts', 'highlight.ps1')],
-      path.join(REPO, 'scripts', 'highlight.ps1')
-    )),
     engineScript: pick(c.engineScript, firstExisting(
       [path.join(HERE, 'engine', 'highlight.mjs'), path.join(REPO, 'scripts', 'highlight.mjs')],
       path.join(REPO, 'scripts', 'highlight.mjs')
     )),
-    // auto = 有 highlight.mjs 就用 js，缺了才回落 ps；js 不需要 PowerShell
-    engine: pick(c.engine, 'auto'),
     // Electron 的 process.execPath 是 electron.exe，spawn 时靠 ELECTRON_RUN_AS_NODE 当 node 用
     nodePath: pick(c.nodePath, process.execPath),
     ocrExe: pick(c.ocrExe, firstExisting(
@@ -99,7 +92,6 @@ function resolveConfig (raw) {
       [path.join(HERE, 'models')],
       ''
     )),
-    pwshPath: pick(c.pwshPath, 'pwsh'),
     scanFps: positive(c.scanFps, 2),
     chunkSize: positive(c.chunkSize, 60),
     waitSeconds: positive(c.waitSeconds, 45),
@@ -210,12 +202,6 @@ function probe (command, args, env) {
   })
 }
 
-/** 实际使用哪个引擎：显式配置优先，auto 看 JS 引擎文件在不在。 */
-function resolveEngine (cfg) {
-  if (cfg.engine === 'js' || cfg.engine === 'ps') return cfg.engine
-  return existsSync(cfg.engineScript) ? 'js' : 'ps'
-}
-
 async function probeFile (file) {
   try {
     const info = await stat(file)
@@ -234,9 +220,21 @@ async function probeDir (dir) {
   }
 }
 
-/** 媒体 URL：按素材名寻址，和 out/<素材名>/highlight_reel.mp4 一一对应。 */
-function mediaUrlFor (stem) {
-  return `${MEDIA_PREFIX}${encodeURIComponent(stem)}/${REEL_NAME}`
+/** 把相对路径解析到 root 下；若越界则返回 null。 */
+function resolveWithin (rootDir, ...parts) {
+  const root = path.resolve(rootDir)
+  const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep
+  const target = parts.length > 0 ? path.resolve(root, ...parts) : root
+  return target === root || target.startsWith(rootPrefix) ? target : null
+}
+
+/** 从 prefix 路由的 req.url 中解出解码后的后缀；编码非法时返回 null。 */
+function routeSuffix (reqUrl, prefix) {
+  try {
+    return decodeURIComponent(new URL(reqUrl, 'http://localhost').pathname.slice(prefix.length).replace(/^\/+/, ''))
+  } catch {
+    return null
+  }
 }
 
 function clamp (value, min, max) {
@@ -336,9 +334,8 @@ export function apply (ctx, config) {
     const pre = numberInRange(request.pre, 0, 10, settings.pre)
     const post = numberInRange(request.post, 0, 10, settings.post)
     const speedMode = request.speedMode === 'fast' ? 'fast' : (request.speedMode === 'standard' ? 'standard' : settings.speedMode)
-    const initialEngine = resolveEngine(cfg)
-    if (initialEngine === 'js' && !existsSync(cfg.engineScript)) {
-      throw new Error(`JS 引擎不存在: ${cfg.engineScript}（改 config.engine: ps，或修正 engineScript）`)
+    if (!existsSync(cfg.engineScript)) {
+      throw new Error(`引擎脚本不存在: ${cfg.engineScript}`)
     }
     const rec = {
       id: job ? job.id : `local-${++localSeq}`,
@@ -346,7 +343,7 @@ export function apply (ctx, config) {
       source: request.source,
       stem,
       outDir,
-      engine: initialEngine,
+      engine: 'js',
       pre,
       post,
       status: 'running',
@@ -372,12 +369,9 @@ export function apply (ctx, config) {
     activeId = rec.id
     remember(rec)
 
-    /** 起一次引擎进程；engine 决定跑 highlight.mjs 还是 highlight.ps1。 */
-    const startPipeline = (engine) => runPipeline({
-      engine,
+    const pipeline = runPipeline({
       nodePath: cfg.nodePath,
-      pwshPath: cfg.pwshPath,
-      scriptPath: engine === 'ps' ? cfg.scriptPath : cfg.engineScript,
+      scriptPath: cfg.engineScript,
       source: request.source,
       outDir,
       scanFps: cfg.scanFps,
@@ -387,7 +381,7 @@ export function apply (ctx, config) {
       localId: request.localId,
       roi: request.roi,
       ocrExe: cfg.ocrExe,
-      // kfocr 只认 --models 参数或 TACK_OCR_MODELS 环境变量；两个引擎都靠这里注入
+      // kfocr 只认 --models 参数或 TACK_OCR_MODELS 环境变量
       env: cfg.modelsDir ? { ...process.env, TACK_OCR_MODELS: cfg.modelsDir } : undefined,
       keepWork: cfg.keepWork,
       encoder: cfg.encoder,
@@ -420,16 +414,13 @@ export function apply (ctx, config) {
       }
     })
 
-    let pipeline = startPipeline(initialEngine)
-
-    /** 面板上的「取消」：置取消标记并杀掉当前引擎进程（回落重试后仍指最新一次）。 */
+    /** 面板上的「取消」：置取消标记并杀掉引擎进程。 */
     rec.cancelRun = () => {
       rec.canceled = true
       pipeline.cancel()
     }
 
-    /** 进程结束后落账；两种引擎走同一套状态机。 */
-    const settle = ({ code, error }) => {
+    const finished = pipeline.done.then(({ code, error }) => {
       rec.finishedAt = Date.now()
       if (rec.status !== 'completed') {
         rec.status = rec.canceled ? 'killed' : 'failed'
@@ -453,31 +444,9 @@ export function apply (ctx, config) {
         ...(rec.error ? { detail: rec.error } : {}),
         result: JSON.stringify(publicRun(rec))
       }
-    }
-
-    const finished = pipeline.done.then(async (first) => {
-      // auto：JS 引擎早期就失败（一条击杀都还没产出）时，用 PS 引擎重试一次。
-      // 已经出过击杀说明判定跑通了，这时再回落只会重跑一遍，不如把错误暴露出来。
-      const canFallback = cfg.engine === 'auto' &&
-        initialEngine === 'js' &&
-        !rec.canceled &&
-        rec.kills.length === 0 &&
-        first.code !== 0
-      if (!canFallback) return settle(first)
-
-      rec.log.push('[plugin] JS 引擎失败，回落到 PowerShell 引擎重试')
-      rec.engine = 'ps'
-      rec.stage = null
-      rec.pct = 0
-      rec.progress = 'JS 引擎未成功，改用 PowerShell 重试'
-      rec.localId = request.localId
-      rec.media = null
-      rec.error = null
-      pipeline = startPipeline('ps')
-      return settle(await pipeline.done)
     })
 
-    return { rec, get pipeline () { return pipeline }, finished }
+    return { rec, pipeline, finished }
   }
 
   /** 起一次剪辑；重复请求会被 activeId 拦住（OCR 吃满 CPU，串行更稳）。 */
@@ -760,26 +729,18 @@ export function apply (ctx, config) {
   }
 
   const healthPayload = async () => {
-    const engine = resolveEngine(cfg)
+    // Electron 的 execPath 不是 node.exe，探测时同样要按 node 跑
+    const nodeEnv = /^node(\.exe)?$/i.test(path.basename(cfg.nodePath)) ? undefined : { ELECTRON_RUN_AS_NODE: '1' }
     const checks = {
       ffmpeg: await probe('ffmpeg', ['-version']),
-      script: await probeFile(engine === 'ps' ? cfg.scriptPath : cfg.engineScript),
-      ocr: await probeFile(cfg.ocrExe)
+      script: await probeFile(cfg.engineScript),
+      ocr: await probeFile(cfg.ocrExe),
+      node: await probe(cfg.nodePath, ['--version'], nodeEnv),
+      models: cfg.modelsDir
+        ? await probeFile(path.join(cfg.modelsDir, 'rec.rten'))
+        : { ok: false, error: '未配置 modelsDir，也没有找到 TACK_OCR_MODELS' },
+      replaysDir: await probeDir(settings.replaysDir)
     }
-    if (engine === 'js') {
-      // Electron 的 execPath 不是 node.exe，探测时同样要按 node 跑
-      const nodeEnv = /^node(\.exe)?$/i.test(path.basename(cfg.nodePath)) ? undefined : { ELECTRON_RUN_AS_NODE: '1' }
-      checks.node = await probe(cfg.nodePath, ['--version'], nodeEnv)
-      checks.pwsh = { ok: true, note: 'engine=js，未使用（auto 回落时才需要）' }
-    } else {
-      checks.node = { ok: true, note: 'engine=ps，未使用' }
-      checks.pwsh = await probe(cfg.pwshPath, ['-NoProfile', '-Command', '$PSVersionTable.PSVersion.ToString()'])
-    }
-    const modelsPath = cfg.modelsDir
-    checks.models = modelsPath
-      ? await probeFile(path.join(modelsPath, 'rec.rten'))
-      : { ok: false, error: '未配置 modelsDir，也没有找到 TACK_OCR_MODELS' }
-    checks.replaysDir = await probeDir(settings.replaysDir)
     // 面板的「浏览…」能不能用，取决于宿主挂的是 native 还是 browse
     try {
       const picker = ctx.get('directoryPicker')
@@ -795,15 +756,13 @@ export function apply (ctx, config) {
       ok,
       plugin: 'auto-reel',
       version: VERSION,
-      engine: engine === 'js' ? 'node highlight.mjs --machine' : 'pwsh highlight.ps1 -Machine',
-      engineMode: cfg.engine,
+      engine: 'node highlight.mjs --machine',
       settings: { ...settings },
       config: {
         replaysDir: cfg.replaysDir,
         outputDir: cfg.outputDir,
         scanFps: cfg.scanFps,
         chunkSize: cfg.chunkSize,
-        engine: cfg.engine,
         pre: cfg.pre,
         post: cfg.post,
         sourcePath: cfg.sourcePath
@@ -812,7 +771,7 @@ export function apply (ctx, config) {
     }
   }
 
-  // 诊断结果缓存 30s：/health 会起 ffmpeg/node/pwsh 三次探测，未鉴权可被反复打，
+  // 诊断结果缓存 30s：/health 会起 ffmpeg/node 探测，未鉴权可被反复打，
   // 而它只是排障用的快照，没必要每次真跑。
   let healthCache = null
   let healthCacheAt = 0
@@ -828,23 +787,6 @@ export function apply (ctx, config) {
       sendJson(res, 200, payload)
     } catch (error) {
       sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })
-    }
-  })
-
-  // 诊断：客户端模块有没有被编进启动图（页面刷新后能不能拿到我们的 client.js）。
-  route('exact', '/autoreel/api/client-graph', (req, res) => {
-    try {
-      const graph = ctx.clientModules.graph()
-      const entries = Array.isArray(graph?.entries) ? graph.entries : []
-      const ours = entries.filter((entry) => entry && entry.id === '@local/auto-reel')
-      sendJson(res, 200, {
-        rev: graph?.rev ?? null,
-        count: entries.length,
-        ours,
-        entryKeys: entries.length > 0 ? Object.keys(entries[0]) : []
-      })
-    } catch (error) {
-      sendJson(res, 500, { error: String(error?.message ?? error) })
     }
   })
 
@@ -957,13 +899,8 @@ export function apply (ctx, config) {
   })
 
   route('prefix', RUNS_ROUTE, (req, res) => {
-    let suffix
-    try {
-      suffix = decodeURIComponent(new URL(req.url, 'http://localhost').pathname.slice(RUNS_ROUTE.length).replace(/^\/+/, ''))
-    } catch {
-      sendJson(res, 400, { error: 'bad url' })
-      return
-    }
+    const suffix = routeSuffix(req.url, RUNS_ROUTE)
+    if (suffix === null) { sendJson(res, 400, { error: 'bad url' }); return }
     const [rawId, action] = suffix.split('/')
     const rec = runs.get(rawId)
     if (!rec) { sendJson(res, 404, { error: 'job not found' }); return }
@@ -1015,10 +952,8 @@ export function apply (ctx, config) {
       if (rec && rec.output) {
         target = rec.output
       } else {
-        const root = path.resolve(settings.outputDir)
-        const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep
-        target = stem ? path.resolve(root, stem, file) : root
-        if (target !== root && !target.startsWith(rootPrefix)) {
+        target = stem ? resolveWithin(settings.outputDir, stem, file) : path.resolve(settings.outputDir)
+        if (!target) {
           sendJson(res, 403, { ok: false, error: 'forbidden' })
           return
         }
@@ -1053,13 +988,8 @@ export function apply (ctx, config) {
   })
 
   route('prefix', MEDIA_ROUTE, async (req, res) => {
-    let rel
-    try {
-      rel = decodeURIComponent(new URL(req.url, 'http://localhost').pathname.slice(MEDIA_ROUTE.length).replace(/^\/+/, ''))
-    } catch {
-      sendText(res, 400, 'bad url')
-      return
-    }
+    const rel = routeSuffix(req.url, MEDIA_ROUTE)
+    if (rel === null) { sendText(res, 400, 'bad url'); return }
     // 面板发起的一次 run：输出目录可能还没保存，按 run 记录直接定位到它的成片
     const runMedia = /^run\/([^/]+)\/highlight_reel\.mp4$/.exec(rel)
     if (runMedia) {
@@ -1068,10 +998,8 @@ export function apply (ctx, config) {
       await serveFile(req, res, path.join(rec.outDir, REEL_NAME))
       return
     }
-    const root = path.resolve(settings.outputDir)
-    const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep
-    const abs = path.resolve(root, rel)
-    if (abs !== root && !abs.startsWith(rootPrefix)) { sendText(res, 403, 'forbidden'); return }
+    const abs = resolveWithin(settings.outputDir, rel)
+    if (!abs) { sendText(res, 403, 'forbidden'); return }
     // 成片是 .mp4，封面是 .jpg（引擎写的 / 作品库按需补的）；其它类型一律不放行
     const ext = path.extname(abs).toLowerCase()
     if (!MEDIA_EXT.has(ext)) { sendText(res, 403, 'forbidden'); return }
