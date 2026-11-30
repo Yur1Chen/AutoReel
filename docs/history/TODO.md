@@ -1,5 +1,11 @@
 # 待办 / 优化清单
 
+> **归档说明**（2026-11-30 随 0.3.0 归档）
+> 0.3.0 之前的过程记录：2026-11-23 至 2026-11-27 记下的待办与优化方向（现在怎么做的 → 哪里不行 → 打算怎么改 → 怎么验收）。
+> 归档原因：这是当时的排期与设想，部分已落地、部分随版本作废，留着查思路来源，不再当路线图用。
+> **当前状态以代码和 [CHANGELOG.md](../../CHANGELOG.md) 为准**：0.3.0 起只有 JS 引擎（`scripts/highlight.mjs`），文中「JS/PS 两侧一起改」是当时的事实。
+> 文中提到的 PS 引擎（`scripts/highlight.ps1`、`scripts/lib/events.ps1`、`scripts/test-events.ps1`）与对拍脚本（`scripts/test-parity.mjs`、`scripts/bench-kfocr-filter.mjs`、`prototype/`、`docs/parity-report.json`）已于 0.3.0 删除。
+
 > 剪片过程中发现、但还没做的改进。按优先级排；每条写清「现在怎么做的 → 哪里不行 → 打算怎么改 → 怎么验收」。
 > 已经踩实的 bug 记在 [BUGS.md](BUGS.md)，这里只放还没动手的事。
 
@@ -19,9 +25,9 @@
 
 ### 现在怎么做的
 
-身份判定**只看文本**：`normalizeKillText`（[events.mjs:47](scripts/lib/events.mjs#L47)）把一行 OCR 文本
+身份判定**只看文本**：`normalizeKillText`（[events.mjs:47](../../scripts/lib/events.mjs#L47)）把一行 OCR 文本
 归一化，然后判断它是否以本机 ID 开头。行首金框（`kfocr --marker`）只用来**推断**本机 ID 是谁
-（[highlight.mjs:350-362](scripts/highlight.mjs#L350-L362)），推断完就丢掉了，**不参与逐行判定**。
+（[highlight.mjs:350-362](../../scripts/highlight.mjs#L350-L362)），推断完就丢掉了，**不参与逐行判定**。
 
 ### 哪里不行
 
@@ -58,15 +64,15 @@ killfeed 一行就是「杀手名 + 武器图标 + 受害者名」连写，名�
 | 受害者侧队色 | 只影响展示（我杀敌 / 我杀友） | 同上 |
 
 也就是说：**名字不唯一，但「谁的头像在行首、什么颜色」是唯一的**。队友框是青色，不会命中淡黄判定，
-所以金框天然只认「本机」。直观对照：[红底 = 敌方击杀](docs/bug-assets/bug1-false-positive-6s.png) /
-[金框 = 本机击杀](docs/bug-assets/bug1-true-kill-68s.png)。
+所以金框天然只认「本机」。直观对照：[红底 = 敌方击杀](../bug-assets/bug1-false-positive-6s.png) /
+[金框 = 本机击杀](../bug-assets/bug1-true-kill-68s.png)。
 
 ### 打算怎么改
 
 1. **把 marker 提升为逐行判据**：`hits` 里加 `marker`（0–100）与队色字段；只有 `marker >= minScore`
    的行才可能是「我的击杀」，文本前缀退化成**辅助**（用于切受害者名、做 OCR 容错）。
 2. **kfocr 加 `--color`**：和 `--marker` 同一次解码里顺手算左半区的红/绿占比
-   （[kfocr/src/main.rs:33](kfocr/src/main.rs#L33) 的 `marker_score` 已经有采样骨架，加两条判据即可），
+   （[kfocr/src/main.rs:33](../../kfocr/src/main.rs#L33) 的 `marker_score` 已经有采样骨架，加两条判据即可），
    这样能区分「敌杀我」与「我杀敌」，也能给卡片提供「红/绿」信息。
 3. **事件保留结构化字段**：`killer` / `victim` / `marker` / `team`，卡片显示「我 → 香甜小蝶」而不是裸文本。
 4. **退化路径**：ROI 把金框裁掉、marker 全为 0 时，退回文本判定并打一条告警（别静默剪错）。
@@ -75,7 +81,8 @@ killfeed 一行就是「杀手名 + 武器图标 + 受害者名」连写，名�
 
 - 上面的第 1 条**已落地**（阈值没按 3.0，而是 0.1）：`highlight.mjs` / `highlight.ps1` 对所有
   「有文本的行」量一次行首金框，`dropUnmarkedHits` / `Select-SelfKillHits` 逐行否决，
-  `markerChannelUsable` / `Test-SelfMarkerChannel` 负责金框不可用时退回文本判定并告警。
+  `markerChannelUsable` / `Test-SelfMarkerChannel` 负责金框不可用时退回文本判定并告警
+  （`highlight.ps1` 与 `Test-SelfMarkerChannel` 0.3.0 已删除）。
   本表 4 个撞名用例全部变成「0 次击杀 / 1 次击杀」的正确结果，用例见 `test-events.mjs` 的
   「行首金框」小节。
 - 上面的第 4 条**已落地**（同一个可用性检查）。
@@ -92,7 +99,7 @@ killfeed 一行就是「杀手名 + 武器图标 + 受害者名」连写，名�
 
 ### 验收
 
-- [x] 合成用例（`test-events.mjs` 的「行首金框」小节 + `test-events.ps1` 对应小节，各 7 条）：
+- [x] 合成用例（`test-events.mjs` 的「行首金框」小节 + `test-events.ps1` 对应小节，各 7 条；PS 侧 0.3.0 已删除）：
   - `乐邦詹士乐邦詹士` + marker 3.8（我杀同名人）→ 1 次击杀
   - `乐邦詹士乐邦詹士` + marker 0.0（同名人杀我）→ 0 次击杀
   - `乐邦詹士香甜小蝶` + marker 0.0（同名人杀别人 / 前缀撞名）→ 0 次击杀
@@ -117,11 +124,11 @@ killfeed 一行就是「杀手名 + 武器图标 + 受害者名」连写，名�
 读的是**顶部中央那块「比分 + 倒计时」**（两侧是两队头像列），2560×1440 下的裁剪框是
 `x=1040..1560, y=35..105`：
 
-![HUD ROI](docs/todo-assets/hud-roi-annotated.jpg)
+![HUD ROI](../todo-assets/hud-roi-annotated.jpg)
 
 放大来看就是「左 = 我方回合数，中 = 倒计时，右 = 敌方回合数」：
 
-![HUD crop](docs/todo-assets/hud-roi-crop-70s.png)
+![HUD crop](../todo-assets/hud-roi-crop-70s.png)
 
 采样方式：1–2s 取一帧 → `ffmpeg crop` → `kfocr` 识别 → 按「比数 / `m:ss`」解析；关键时间点再用
 `-ss` 精确取帧复核过（不是靠 `fps=1` 的近似时间戳）。
@@ -143,7 +150,7 @@ killfeed 一行就是「杀手名 + 武器图标 + 受害者名」连写，名�
 
 | 28s | 29s |
 |---|---|
-| ![回合最后一秒](docs/todo-assets/hud-round-over-before-28s.png) | ![回合结束倒计时](docs/todo-assets/hud-round-over-29s.png) |
+| ![回合最后一秒](../todo-assets/hud-round-over-before-28s.png) | ![回合结束倒计时](../todo-assets/hud-round-over-29s.png) |
 | 比分 1:1，倒计时 **0:54** | 比分 1:2，倒计时 **0:06** |
 
 结论：

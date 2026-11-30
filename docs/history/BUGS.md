@@ -1,5 +1,11 @@
 # BUG 记录
 
+> **归档说明**（2026-11-30 随 0.3.0 归档）
+> 0.3.0 之前的过程记录：2026-11-21 至 2026-11-27 修掉的 killfeed 判定问题，含复现步骤、实测数据与验收清单。
+> 归档原因：这些 bug 都已修完并进了回归用例，文中的命令与路径会随版本失效，留着是为了查「当初为什么这么改」。
+> **当前状态以代码和 [CHANGELOG.md](../../CHANGELOG.md) 为准**；0.3.0 起只剩 JS 引擎 `scripts/highlight.mjs`，
+> 文中「JS 与 PS 两边同步改」是当时的事实 —— PS 引擎与对拍脚本（`scripts/test-parity.mjs` 等）已于 0.3.0 删除。
+
 剪片时踩到的问题按时间倒序追加，一条一个编号。修完在「状态」里改成已修并写上提交/版本，
 验收清单留着当回归用例。
 
@@ -59,8 +65,8 @@ OCR 更稳，推出 `比奇堡恶霸鱼`，但同一行仍被多算一次（`艾
 - 10.13 素材重跑：`localId=比奇堡恶霸鱼`，**5 次击杀 → 3 段 / 19.02s**；
 - 09.14 素材不回归：`夜色冷`，5 杀 4 段 / 24.02s / 50.9 MB；
 - `node scripts\test-events.mjs`（事件 10 + 匹配 15 + 金框 10 + 变体 4 + ID 推断 15 +
-  autoLocalId 2 + 分段 7 + 取整/ROI 12）与 `pwsh -File scripts\test-events.ps1`（54 项）全过；
-- `scripts/test-parity.mjs` 6 条素材 JS/PS 仍逐条一致。
+  autoLocalId 2 + 分段 7 + 取整/ROI 12）与 `pwsh -File scripts\test-events.ps1`（54 项）全过（PS 侧 0.3.0 已删除）；
+- `scripts/test-parity.mjs` 6 条素材 JS/PS 仍逐条一致（0.3.0 已删除）。
 
 ---
 
@@ -106,7 +112,7 @@ normalizeKillText('乐邦詹士小雨','乐邦詹士雷鱼')                    
 - `localIdFromTexts(['ToneAim贤者1','ToneAim贤者2'])` → `ToneAim`；上述 3/4 用例 → `乐邦詹士`；
 - 3 连杀（间隔 1s、每行停留 5s）的 `autoLocalId` → `乐邦詹士`（不再返回 null）；
 - 10.13 仍是 `比奇堡恶霸鱼` / 5 杀；09.14 仍是 `夜色冷` / 5 杀 4 段；
-- JS/PS 用例各 15 条 ID 推断全过；`test-parity` 6 条素材逐字节一致。
+- JS/PS 用例各 15 条 ID 推断全过；`test-parity` 6 条素材逐字节一致（对拍脚本 0.3.0 已删除）。
 
 ---
 
@@ -130,7 +136,7 @@ normalizeKillText('乐邦詹士小雨','乐邦詹士雷鱼')                    
 
 | 伪击杀行（6.0s） | 真击杀行（68.5s） |
 |---|---|
-| ![误检行](docs/bug-assets/bug1-false-positive-6s.png) | ![真击杀行](docs/bug-assets/bug1-true-kill-68s.png) |
+| ![误检行](../bug-assets/bug1-false-positive-6s.png) | ![真击杀行](../bug-assets/bug1-true-kill-68s.png) |
 | 行首红底 `ToneAim`，我方在右侧 | 行首青绿底 + **金框** `乐邦詹士`，受害者在右侧 |
 
 两次截图的差别就是本机 ID 在「杀手位」还是「受害者位」，而这正是本次误判要看的东西。
@@ -171,7 +177,7 @@ node scripts\highlight.mjs --source 'C:\Users\xiaoyu\Videos\VALORANT\Valorant 20
 ### 根因
 
 `scripts/lib/events.mjs` 的 `normalizeKillText`（PS 侧 `scripts/lib/events.ps1:28` 的 `Get-LocalKillText`
-同构）有两段逻辑撞在一起：
+同构 —— PS 文件 0.3.0 已删除）有两段逻辑撞在一起：
 
 1. **剥掉开头的非汉字噪声**（`events.mjs:27`、`:52-55`）——本意是修两种 OCR 偏差：武器/头像图标被读成
    字母（`IV 比奇堡恶霸鱼…`）、首字漏识别（`奇堡恶霸鱼…`）。实现是
@@ -245,7 +251,7 @@ node scripts\highlight.mjs --source 'C:\Users\xiaoyu\Videos\VALORANT\Valorant 20
 
 ### 修复内容（2026-11-23）
 
-JS（`scripts/lib/events.mjs`）与 PS（`scripts/lib/events.ps1`）逐函数对应地改了三处：
+JS（`scripts/lib/events.mjs`）与 PS（`scripts/lib/events.ps1`）逐函数对应地改了三处（PS 那份 0.3.0 已删除）：
 
 1. **归一化不变量**（建议 1）：`normalizeKillText` / `Get-LocalKillText` 在 `key.startsWith(id)` 之后
    加 `key.length <= id.length → null`；「补回漏识别首字」那条分支同样加这道闸
@@ -277,7 +283,7 @@ JS（`scripts/lib/events.mjs`）与 PS（`scripts/lib/events.ps1`）逐函数对
   界面上就是「受害者栏空白」。根因修完后理论上不会再出现，但显示层应给个 `（未识别受害者）`
   之类的占位，别让人看着像界面坏了。
 - `scripts/lib/events.ps1` 的 `Get-LocalKillText` 要同步改，`scripts/test-parity.mjs` 是逐条比对
-  localId / kills / segments 的，两边不一致会被它抓出来。
+  localId / kills / segments 的，两边不一致会被它抓出来（这两个文件 0.3.0 已删除）。
 
 ### 验收清单
 
@@ -290,5 +296,6 @@ JS（`scripts/lib/events.mjs`）与 PS（`scripts/lib/events.ps1`）逐函数对
       `normalizeKillText('奇堡恶霸鱼搞事早把爱玩机瞄', '比奇堡恶霸鱼')` → `比奇堡恶霸鱼搞事早把爱玩机瞄`
 - [x] 重跑本素材：**5 次击杀 → 4 段，22.52s**，不再有 `2.50s` 起的那段
 - [x] `node scripts\test-events.mjs`（64 项）/ `pwsh -File scripts\test-events.ps1`（52 项）全过
-      （已补本次反例 + 逐行金框用例）
-- [x] `node scripts/test-parity.mjs` 6 条素材 JS/PS 逐条一致（kill / segments / 成片 SHA256）
+      （已补本次反例 + 逐行金框用例；PS 侧 0.3.0 已删除）
+- [x] `node scripts/test-parity.mjs` 6 条素材 JS/PS 逐条一致（kill / segments / 成片 SHA256）；
+      该脚本 0.3.0 已删除

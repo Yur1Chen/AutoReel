@@ -1,106 +1,95 @@
 # AutoReel
 
-从 NVIDIA 即时回放里按「击杀信息栏 OCR」自动剪出 Valorant 击杀集锦。
+从 NVIDIA 即时回放里按「击杀信息栏 OCR」自动剪出 Valorant 击杀集锦：抽帧 → OCR → 重建击杀事件 → 切片 → 拼接，产出一份 `highlight_reel.mp4`。
 
-在对话里说一句「把最近一条回放剪一下」，就能拿到一段成片：每次击杀**前 3.5 秒到后 1.5 秒**，
-按时间顺序拼好，同一场交战的连杀自动并成一段。工具卡片里有进度、逐条击杀（时间 + 击杀者 → 受害者）、
-可拖动的播放器和「打开目录」；右侧栏面板可以改回放目录 / 输出目录 / 击杀前后秒数，然后直接「剪这条回放」。
-
-产出固定是 `out/<素材名>/highlight_reel.mp4`。例如一条 120s 的 2K 录像（5 次击杀、4 段）→
-成片 25.02s / 54.8 MB，端到端约 **20s**（瓶颈已从 OCR 转到重编码）。
-实测数据与各加速开关的取舍见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
+120s / 2560×1440 / 60fps 的素材，端到端 18.9s（优化前 51.2s），测量条件见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)。0.3.0 的四路复核：同一条 `2025.09.14`（454 MB）分别用改前的 PS 引擎、改前的 JS 引擎、当前 CLI、当前插件跑完，四份成片 SHA-256 完全一致（5 杀 / 4 段 / 24.02s / 50.9 MB），见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 功能
 
-- **自动认本机玩家**：按行首黄色头像框判定，换账号、换局都不用传 ID；
-- **逐行认金框**：不只靠名字前缀 —— 每一行都再看行首金框，敌方击杀 / 撞名不会误剪；
-- **分辨率自适应**：1080p / 2K / 4K / 21:9 / 16:10 同一套 ROI 规则，不用配参数；
-- **按屏幕占位重建 killfeed**：复活后再杀、跨回合重名、同屏多条都不会漏剪或重复剪；
-- **连杀并段 + 段间不重叠**：同一场交战只出一段，成片里不会出现同一行击杀条两次；
-- **只有一个 JS 引擎**：Node 编排，OCR 走自带的 `kfocr.exe`（Rust + rten），不需要 PowerShell；
-- **不做无用的 OCR**：空槽帧在推理前就被像素判据跳过，连续同帧直接复用上一次结果 ——
-  720 帧里通常只有 ~160 帧真需要推理，OCR 从 32s 降到 3s，成片逐字节不变；
-- **四种入口**：对话工具 `auto_reel`、工具卡片、右侧栏面板、命令行。
+- **自动认本机玩家**：按行首黄色头像框判定，换账号、换局都不用传 ID；每一行再看行首金框，敌方击杀与撞名不会误剪。
+- **分辨率自适应**：1080p / 2K / 4K / 21:9 / 16:10 共用一套 ROI 规则（高度相对 1440p 等比缩放、贴右边缘），不用配参数。
+- **按屏幕占位重建 killfeed**：复活后再杀、跨回合重名、同屏多条都不会漏剪或重复剪；连杀并成一段，段与段不重叠。
+- **单一 JS 引擎**：Node 编排，OCR 走自带的 `kfocr.exe`（Rust + rten），不需要 PowerShell。
+- **不跑无用的 OCR**：空槽帧在推理前就被像素判据跳过，连续同帧复用上一次结果；720 帧里通常只有 139–159 帧真推理，OCR 32.3s → 2.9s，成片逐字节不变。
+- **三种用法**：对话工具 `auto_reel`、右栏面板、命令行；成片另外汇成海报墙。
 
-## 安装（DSH 插件）
+## 安装
 
-推荐直接填 Release 地址（包内自带引擎、`kfocr.exe` 与 OCR 模型，约 27 MB）：
+**Release tgz（推荐）**：包内自带引擎、`kfocr.exe` 与 OCR 模型，装完即可用。
 
 ```
 https://github.com/Yur1Chen/AutoReel/releases/latest/download/auto-reel.tgz
 ```
 
-在 **插件** 页 →「添加插件」里填这个地址，或让 agent 用 `plugin_manager` 的 `install_bundle` 指向它。
-装完刷新页面。也可以填本地 `.tgz` 的绝对路径，或者本地源码目录（开发用）。
+在 DSH 的**插件**页 →「添加插件」填这个地址，或让 agent 用 `plugin_manager` 的 `install_bundle` 指向它；装完刷新页面。
 
-> 从「源码目录（link）」换成 tgz / URL 安装前先提交或备份：pnpm 会顺着 junction 把仓库里的
-> `plugin/` 清空（实测踩过，见 [docs/PUBLISHING.md](docs/PUBLISHING.md) 的「已知坑」）。
+**源码目录（仅开发）**：把 [`plugin/`](plugin) 作为本地路径装进去，改代码不用打包；先 `remove_bundle` 再 `install_bundle <仓库路径>\plugin`（不接受同名覆盖）。这条路没有包内的 `bin/` 与 `models/`：引擎直接跑仓库的 `scripts/highlight.mjs`，但要先 `cargo build --release --offline` 生成 `kfocr\target\release\kfocr.exe`，并在插件配置里用 `modelsDir` 指向模型目录。
+
+从源码 link 换成 tgz 前先提交：pnpm 会顺着 junction 清空仓库里的 `plugin/`，见 [docs/PUBLISHING.md](docs/PUBLISHING.md) 的「已知坑」。
 
 ## 运行前需要
 
 | 依赖 | 说明 |
 |---|---|
-| Windows | 只在这上面验证过（`explorer`、`%LOCALAPPDATA%`、`.exe`） |
-| DeepSeek Harness | 插件宿主 |
-| **ffmpeg 9** | `ffmpeg` / `ffprobe` 在 PATH 里；不随包分发，`winget install Gyan.FFmpeg` 即可 |
+| Windows | 只在 Windows 上验证过（依赖 `explorer`、`%LOCALAPPDATA%`、`.exe`） |
+| DeepSeek Harness | 插件宿主，安装时校验 `engines.dsh: ^0.2.2-rc.3` |
+| **ffmpeg 9** | `ffmpeg` / `ffprobe` 在 PATH 里；不随包分发，`winget install Gyan.FFmpeg` |
 | Node | 由 DSH 自带，不用另装 |
-| OCR 模型 | 分发包自带 `models/`；用源码目录安装时要在配置里给 `modelsDir` |
+| OCR 模型 | `det.rten` / `rec.rten` / `ppocrv6_dict.txt`；tgz 自带 `models/`，源码安装用 `modelsDir` 或 `TACK_OCR_MODELS` |
 
-装好后访问 `/autoreel/api/health`，会逐项自检并点名缺哪一项。
+0.3.0 起不再需要 PowerShell 7，插件配置里也没有 `engine` / `scriptPath` / `pwshPath` 了（从 0.2.x 升级时删掉即可）。装好后访问 `/autoreel/api/health`，会逐项自检并点名缺哪一项。
 
 ## 用法
 
-**对话**：说「把最近一条回放剪一下」。工具参数：`source`（省略=最新）、`localId`（默认 `auto`）、
-`roi`（默认自适应）、`waitSeconds`（默认 45，超时返回作业 id，用 `job_output` 继续收）。
+**对话**：说「把最近一条回放剪一下」。工具 `auto_reel` 的参数：`source`（省略或 `latest` = 回放目录里最新的 `.DVR.mp4`）、`localId`（默认 `auto`）、`roi`（默认 `auto`）、`waitSeconds`（默认 45；超时返回作业 id，用 `job_output` 继续收）。结果卡片里有进度、逐条击杀、可拖动的播放器与「打开目录」。
 
-**面板**：右侧栏 → **AutoReel** 卡片 → 选回放 / 输出目录 / 前后秒数 →「剪这条回放」。
-设置存到 `%LOCALAPPDATA%\AutoReel\settings.json`，即时生效。
+**右栏面板**：右栏 → AutoReel 卡片。回放目录、回放文件（可选「最新一条（自动）」）、输出目录、击杀前/后秒数（0–10，预设 2+1、3.5+1.5、5+2）、剪辑速度（标准逐帧精确 / 极速直剪）都在这里；保存后即时生效，设置写 `%LOCALAPPDATA%\AutoReel\settings.json`。「剪这条回放」和工具共用同一条执行路径。
 
 **命令行**（不经插件，需要自己给模型目录）：
 
 ```powershell
-$env:TACK_OCR_MODELS = 'D:\path\to\models'      # 需含 det.rten / rec.rten / ppocrv6_dict.txt
-
-node scripts\highlight.mjs --source '<...>.DVR.mp4' --release
-# 常用开关：--pre/--post（默认 3.5/1.5）、--models、--out、--roi、--keep-work、--reuse
-# 更快：--fast-copy（切片 9s→0.6s，体积约 2×）| --extract keyframe（抽帧 9s→1.2s，±0.5s 对齐）
+node scripts\highlight.mjs --source "<...>.DVR.mp4" --models "D:\path\to\models" --release
+# 常用：--pre 3.5 --post 1.5 --out <目录> --roi "x,w,h,y1,y2,y3" --scan-fps 2
+# 提速：--fast-copy（切片 9.0s→0.6s，段首尾对齐关键帧，体积约 2×）
+#       --extract keyframe（抽帧 9.45s→1.21s，取样帧差 ±1 帧，个别判定会变）
 ```
 
-完整参数（含 A/B 开关、批长、ROI 覆盖）见 [plugin/docs/DETAIL.md](plugin/docs/DETAIL.md) 和脚本头注释。
+完整参数见 [scripts/highlight.mjs](scripts/highlight.mjs) 的文件头注释。
 
 ## 它是怎么工作的
 
-1. **抽帧**：ffmpeg 一次解码 + `split=3`，按 2fps 裁出击杀条 3 个槽位（12.09s / 120s 素材）；
-2. **OCR**：`kfocr --list` 分批识别（批长 60），先把空槽与连续同帧挡在推理之外，
-   再顺手算「行首淡黄占比」判断本机玩家；
-3. **重建**：按屏幕占位把 OCR 结果还原成击杀事件（复活、跨回合、同屏多条），再合并抖动变体；
-4. **切片 + 拼接**：每段取「击杀前后」，段间钳制不重叠，x264 重编码后 concat。
+1. **抽帧**：ffmpeg 一次解码 + `split=3`，按 2fps 裁出击杀条 3 个槽位（120s 素材 720 张 PNG）。
+2. **OCR**：`kfocr --list` 分批识别（批长 60）；空槽与连续同帧在推理前挡掉，同时采样行首黄框判断本机玩家。
+3. **重建**：按屏幕占位把 OCR 结果还原成击杀事件（复活、跨回合、同屏多条），合并 OCR 抖动变体，按单场击杀数定 `tier`。
+4. **切片 + 拼接**：每段取击杀前 3.5s 到后 1.5s，段间钳制不重叠；每段默认用 x264 重编码，再无损 concat 并加 `+faststart`。
 
-每个素材目录里留三样东西：`highlight_reel.mp4`（成片）、`kills.json`（每杀的时间/受害者/段号、
-`tier`、本机 ID）、`poster.jpg`（封面，取自场景切换帧）。后两份是给作品库/海报墙用的侧车，
-删了不影响成片，只是那一部会显示「待分析」。
+## 产出物
 
-原理与踩过的坑见 [docs/ENGINE-NOTES.md](docs/ENGINE-NOTES.md)，插件的接口与配置见
-[docs/PLUGIN-PLAN.md](docs/PLUGIN-PLAN.md)。
+`out/<素材名>/`（源码安装默认写仓库 `out/`，tgz 安装默认写 `%LOCALAPPDATA%\AutoReel\out`；素材名 = 文件名去掉 `Valorant ` 前缀和 `.DVR` 后缀）：
+
+- `highlight_reel.mp4`：成片；
+- `kills.json`：侧车，记录每杀的时间、受害者、段号、`tier` 与本机 ID；
+- `poster.jpg`：封面，960 宽，从成片里取的一帧（优先最高连杀段）。
+
+后两份只给作品库/海报墙读，删了不影响成片：缺 `kills.json` 时那一部显示「待分析」，缺 `poster.jpg` 会按需补一张。中间产物（抽帧、OCR 结果、切片）默认放系统临时目录，跑完删除；要排查或复用加 `--keep-work`，配合 `--reuse`。
 
 ## 作品库（海报墙）
 
-插件右栏的第二个页签：把 `out/` 里所有成片列成海报墙——真帧封面、时长/体积/分辨率、
-杀数与连杀等级、收藏筛选、搜索、排序。点开就地展开播放器（不离开网格），下面的击杀打点
-可以直接跳到那一条；窄栏是「收起」形态，用右栏的展开按钮就是宽屏形态（1 / 2 / 3 列自适应）。
+右栏第二个页签：把输出目录里的成片列成一面墙——真帧封面、时长/体积/分辨率、杀数与连杀等级、收藏、搜索、排序、杀数筛选。点卡片就在网格里原位展开播放器（不离开网格，选中后滚入视野），下面的击杀打点可以直接跳到那一条；网格按宽度 1 / 2 / 3 列响应式，用右栏的展开按钮切宽屏。
 
-`presentation/` 里有一份 9 页的介绍稿（`index.html`，方向键翻页），导出产物在
-`presentation/out/`，都不参与插件打包。
+媒体 URL 走本机 HTTP origin（`/autoreel/media/...`，带 Range），避开 Electron 自定义协议下 `<video>` 拖不动进度的问题。
+
+`presentation/` 里有一份 9 页介绍稿（`index.html`，方向键翻页），导出产物 `presentation/out/` 不入库。
 
 ## 仓库结构
 
 ```
-kfocr/          OCR CLI（Rust，依赖 third_party/ 里的 Tack 快照）
-third_party/    Tack 源码最小快照（tack-ocr + punct），双许可全文随目录
-scripts/        引擎（highlight.mjs）、事件重建、合成用例、打包脚本
-plugin/         DSH 插件：Host 工具 + 后台作业 + Client 卡片与面板
+kfocr/          OCR CLI（Rust + rten；依赖 third_party/ 里的 Tack 快照）
+third_party/    Tack 源码最小快照（tack-ocr + tack-core::punct），双许可全文随目录
+scripts/        引擎 highlight.mjs、lib/（事件重建 / ROI / 进程）、用例与打包脚本
+plugin/         DSH 插件：Host 工具与后台作业、HTTP 路由，Client 卡片 / 面板 / 海报墙
 presentation/   9 页介绍稿（index.html + 素材；out/ 是导出产物，不入库）
-docs/           实测数据、实现笔记、插件方案、分发待办
+docs/           实测数据、引擎笔记、插件方案、分发待办、历史 BUGS/TODO
 out/            成片（不入库）
 ```
 
@@ -108,21 +97,23 @@ out/            成片（不入库）
 
 | 文档 | 内容 |
 |---|---|
-| [CHANGELOG.md](CHANGELOG.md) | 版本更新日志（0.3.0 的引擎收敛与海报墙、0.2.x 的提速与修复） |
-| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | 实测数据：端到端耗时、抽帧 A/B、批处理拐点、测量环境的坑 |
-| [docs/ENGINE-NOTES.md](docs/ENGINE-NOTES.md) | 本机 ID 推断、事件重建模型、修过的 6 个 bug、JS 移植的语义坑 |
-| [docs/PLUGIN-PLAN.md](docs/PLUGIN-PLAN.md) | 插件方案、实施状态、接口与配置的实际实现 |
-| [docs/PUBLISHING.md](docs/PUBLISHING.md) | 公开仓库与分发的待办、安装三条路的取舍 |
-| [THIRD_PARTY.md](THIRD_PARTY.md) | 第三方组件与许可（Tack 快照、PP-OCRv6 Small 模型） |
-| [SECURITY.md](SECURITY.md) | 本机 HTTP 路由的边界与数据流向 |
+| [CHANGELOG.md](CHANGELOG.md) | 版本日志；0.3.0 的引擎收敛、海报墙改版与四路一致性复核 |
+| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | 实测：端到端与分阶段耗时、抽帧/编码 A/B、批处理拐点、测量环境的坑 |
+| [docs/ENGINE-NOTES.md](docs/ENGINE-NOTES.md) | 本机 ID 推断、事件重建模型、修过的 bug、JS 移植的语义坑 |
+| [docs/PLUGIN-PLAN.md](docs/PLUGIN-PLAN.md) | 实现设计与契约：双半结构、路由、作业、0.3.0 的沿革 |
+| [docs/PUBLISHING.md](docs/PUBLISHING.md) | 分发待办、安装三条路的取舍、已知坑 |
+| [docs/history/](docs/history) | 历史 BUGS.md 与 TODO.md（已从仓库根移入） |
+| [plugin/docs/DETAIL.md](plugin/docs/DETAIL.md) | 插件实现细节：Host/Client 组成、路由、事件、配置与输出契约 |
+| [THIRD_PARTY.md](THIRD_PARTY.md) / [SECURITY.md](SECURITY.md) | 第三方组件与许可；本机 HTTP 路由的边界与数据流向 |
 
 ## 已知限制
 
-- **Windows only**：依赖 `explorer /select`、`%LOCALAPPDATA%`、`.exe`；
-- **OCR 依赖 Tack**：Tack 仍未完成、未公开，本仓库用 `third_party/` 里的快照，不会自动跟进上游；
-- **槽位固定 3 个**：同屏出现第 4 条以上击杀时会看不到最新那条（扩到 5 格 OCR 次数 +67%）。
+- **Windows only**：依赖 `explorer /select`、`%LOCALAPPDATA%` 与 `.exe`。
+- **OCR 依赖 Tack**：Tack 仍未完成、未公开；仓库用 `third_party/` 里的快照，不会自动跟进上游。
+- **槽位固定 3 个**：同屏同时出现 4 条及以上击杀时装不下，会漏掉其中一条（扩到 5 格 OCR 次数 +67%）。
+- **串行剪辑**：一次只跑一个任务，重复请求会被拒绝并提示当前任务 id。
+- **卡住要手动取消**：为避免与 ACE 反作弊冲突，不自动强杀引擎进程树；用 `job_kill` 或面板「取消」。
 
 ## 许可
 
-本仓库代码为 MIT（见 [LICENSE](LICENSE)）。分发的产物还包含 Tack 源码快照（MIT OR Apache-2.0）
-与 PP-OCRv6 Small 模型权重（Apache-2.0），详见 [THIRD_PARTY.md](THIRD_PARTY.md)。
+本仓库代码为 MIT（见 [LICENSE](LICENSE)）。tgz 里的 `kfocr.exe` 由 `third_party/` 的 Tack 源码快照编译而来（MIT OR Apache-2.0）；OCR 权重是 PP-OCRv6 Small（Apache-2.0），详见 [THIRD_PARTY.md](THIRD_PARTY.md)。
