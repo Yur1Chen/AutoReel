@@ -136,11 +136,32 @@ const variantCases = [
     name: '同屏两条同名（文本相同）不受影响',
     hits: frames('比奇堡恶霸鱼being', 30, 34, 0, { twin: true }),
     expect: 2
+  },
+  // BUGS #5：一行在淡出时被读成带尾巴的变体（69.5→73.5 读作 country，74.0 闪一帧 countryA）。
+  // 两个事件开始时间差 4.5s，靠 maxGap 合不上，必须按「窗口相接 + 短命」识别。
+  {
+    name: '淡出变体：一行 + 尾部闪一帧',
+    hits: [...frames('乐邦詹士country', 69.5, 73.5), hit(74.0, 0, '乐邦詹士countryA')],
+    expect: 1,
+    expectT: 69.5
+  },
+  {
+    name: '淡入变体：先闪一帧，再稳定停留',
+    hits: [hit(69.5, 0, '乐邦詹士countryA'), ...frames('乐邦詹士country', 70, 74)],
+    expect: 1,
+    expectT: 69.5
+  },
+  {
+    name: '紧邻的两次真击杀（都停留 4s）不合并',
+    hits: [...frames('乐邦詹士country', 69.5, 73.5), ...frames('乐邦詹士countryA', 74, 78)],
+    expect: 2
   }
 ]
 for (const c of variantCases) {
   const ev = mergeVariantEvents(killEvents(c.hits), { maxGap: 1.5 })
-  report(ev.length === c.expect, c.name, c.expect, ev.length)
+  const ok = ev.length === c.expect && (c.expectT === undefined || ev[0]?.t === c.expectT)
+  if (!ok) failed++
+  console.log(`${ok ? '[PASS]' : '[FAIL]'}  ${c.name.padEnd(30)} 期望 ${c.expect} 实得 ${ev.length}   t = ${ev.map(e => e.t).join(',')}`)
 }
 console.log()
 
@@ -155,6 +176,23 @@ const idCases = [
   { name: '英文 ID + 同一中文受害者', texts: ['ToneAim贤者1', 'ToneAim贤者2'], expect: 'ToneAim' },
   { name: '两次同受害者（中文 ID）', texts: ['乐邦詹士贤者1', '乐邦詹士贤者2'], expect: '乐邦詹士' },
   { name: '同一行多个变体只算少数（10.13 形状）', texts: ['比奇堡恶霸鱼being', '比奇堡恶霸雷鱼6being', '比奇堡恶霸鱼5being', '比奇堡恶霸鱼艾斯卡诺', '比奇堡恶霸鱼总是泪萌萌', '比奇堡恶霸鱼搞事早把爱玩机瞄', '比奇堡恶霸鱼原神转瓦偏运动'], expect: '比奇堡恶霸鱼' },
+  // BUGS #4：本机被杀那一行（`Ed1son 乐邦詹士`）剥掉敌方拉丁 ID 后正好等于本机 ID，
+  // 旧规则「前缀不能等于任何支持者」会把 ID 砍成 `乐邦詹`，那一行随即变成一次假击杀。
+  {
+    name: '本机被杀行（裸 ID）不该截短 ID',
+    texts: [
+      'Ed1son 乐邦詹士',
+      '乐邦詹士 country',
+      '乐邦詹士 country A',
+      '乐邦詹士 Ed1son',
+      '乐邦詹士 HaWth0',
+      'Ⅲ 乐邦詹士 HaWth0',
+      '乐邦詹士破纪鹿',
+      'V 乐邦詹士破纪鹿',
+      '乐邦詹士暗黑龙战皇'
+    ],
+    expect: '乐邦詹士'
+  },
   { name: '只有一个样本 → 不可信', texts: ['乐邦詹士Mete0r4'], expect: null },
   { name: '两条完全相同 → 不可信', texts: ['乐邦詹士Mete0r4', '乐邦詹士Mete0r4'], expect: null },
   { name: '受害者同名导致前缀吃进受害者 → 拒绝', texts: ['乐邦詹士abc', '乐邦詹士abc'], expect: null },

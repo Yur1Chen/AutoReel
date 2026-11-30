@@ -154,6 +154,28 @@ export function textDistance (a, b) {
 }
 
 /**
+ * 两个事件是不是「同一行在淡入/淡出时被读成了变体」。
+ *
+ * 判定只能用「屏幕占位」而不是开始时间：这行 69.5→73.5 读作 `乐邦詹士country`（9 帧），
+ * 74.0 那一帧淡出时被读成 `乐邦詹士countryA`，两个事件开始时间差 4.5s，按 maxGap 永远合不上。
+ * 但它们在屏幕上是先后相接的同一格：窗口不重叠、首尾只差 0.5s、且短的那个只闪了 1 帧。
+ * 真击杀的那一行会停留 4–5s，所以「短命 + 紧邻 + 差一个字」只可能是同一行的 OCR 抖动。
+ *
+ * @param {{t:number,endT?:number}} a
+ * @param {{t:number,endT?:number}} b
+ * @param {{maxGap:number,maxDuration:number}} [options]
+ */
+function isFadeBlip (a, b, { maxGap = 1.0, maxDuration = 1.0 } = {}) {
+  const aEnd = a.endT ?? a.t
+  const bEnd = b.endT ?? b.t
+  // 同时在屏 = 两格不同文本 = 两次不同的击杀，不能合
+  if (Math.min(aEnd, bEnd) >= Math.max(a.t, b.t)) return false
+  const gap = Math.max(b.t - aEnd, a.t - bEnd)
+  if (gap > maxGap) return false
+  return Math.min(aEnd - a.t, bEnd - b.t) <= maxDuration
+}
+
+/**
  * 合并「同一次击杀的不同 OCR 写法」。
  *
  * 武器/头像图标会被 OCR 成字母混进名字里（实测 `比奇堡恶霸鱼 being` 与
@@ -161,18 +183,41 @@ export function textDistance (a, b) {
  * 只合并「文本不同、时间相近、编辑距离很小」的事件；文本完全相同的不动，
  * 那是同屏两条真实击杀，由 killEvents 的占位计数负责。
  *
- * @param {Array<{t:number,text:string}>} events
- * @param {{maxGap?:number,maxDistance?:number}} [options]
+ * 「时间相近」有两种形态：并行出现（两个变体在同一时段被读到）和前后接力
+ * （一行淡出时被读成带尾巴的变体，见 isFadeBlip）。后者是 BUGS #5。
+ *
+ * @param {Array<{t:number,text:string,endT?:number,hits?:number}>} events
+ * @param {{maxGap?:number,maxDistance?:number,blipMaxGap?:number,blipMaxDuration?:number}} [options]
  */
-export function mergeVariantEvents (events, { maxGap = 1.5, maxDistance = 1 } = {}) {
+export function mergeVariantEvents (events, {
+  maxGap = 1.5,
+  maxDistance = 1,
+  blipMaxGap = 1.0,
+  blipMaxDuration = 1.0
+} = {}) {
+  /** @type {Array<{t:number,text:string,endT?:number,hits?:number}>} */
   const kept = []
   for (const e of [...events].sort((x, y) => x.t - y.t)) {
-    const dup = kept.some(k =>
+    const twin = kept.find(k =>
       k.text !== e.text &&
-      Math.abs(k.t - e.t) <= maxGap &&
-      textDistance(k.text, e.text) <= maxDistance
+      textDistance(k.text, e.text) <= maxDistance &&
+      (Math.abs(k.t - e.t) <= maxGap ||
+        isFadeBlip(k, e, { maxGap: blipMaxGap, maxDuration: blipMaxDuration }))
     )
-    if (!dup) kept.push(e)
+    if (!twin) {
+      kept.push(e)
+      continue
+    }
+    // 合并进已有事件：窗口取并集，文本留下证据更多的那一支（平票保留先出现的）
+    const keepTwinText = (twin.hits ?? 1) >= (e.hits ?? 1)
+    twin.t = Math.min(twin.t, e.t)
+    twin.endT = Math.max(twin.endT ?? twin.t, e.endT ?? e.t)
+    twin.hits = (twin.hits ?? 1) + (e.hits ?? 1)
+    if (!keepTwinText) {
+      twin.text = e.text
+      twin.slot = e.slot ?? twin.slot
+      twin.score = e.score ?? twin.score
+    }
   }
   return kept.sort((x, y) => x.t - y.t)
 }
@@ -245,19 +290,27 @@ function bestPrefixFor (distinct, weights, minSamples) {
     }
   }
   for (const prefix of [...candidates.keys()]) {
-    // 前缀不能等于「支持它的某条文本」：那说明这段公共部分把受害者也吃进去了。
-    // 注意只能看支持者，无关的等长离群点不该否决（例如前缀 4 字，另有 4 字的误检行）。
-    if (distinct.some(s => s.startsWith(prefix) && s.length === prefix.length)) {
-      candidates.delete(prefix)
-      continue
-    }
     // 余串全是很短的尾巴 → 前缀吃进了受害者，不参与竞选（P1-2 / P1-3 的护栏）。
     if (!looksLikeVictimTail(distinct, prefix)) {
       candidates.delete(prefix)
       continue
     }
+    // 支持者里「正好等于前缀」的裸行要单独看：它可能不是「把受害者吃进了 ID」，
+    // 而是本机被杀那一行 —— 敌方拉丁 ID 在 normalizeKillText 里会被当图标噪声剥掉，
+    // 剩下的正是本机 ID（BUGS #4：`Ed1son 乐邦詹士` → `乐邦詹士`）。
+    // 只有这类裸行占了过半支持度时才算吃进受害者；否则只是几十条支持者里的一条，不该把 ID 截短。
     let support = 0
-    for (const s of distinct) if (s.startsWith(prefix)) support += weights.get(s) ?? 1
+    let bareSupport = 0
+    for (const s of distinct) {
+      if (!s.startsWith(prefix)) continue
+      const weight = weights.get(s) ?? 1
+      support += weight
+      if (s.length === prefix.length) bareSupport += weight
+    }
+    if (bareSupport * 2 >= support) {
+      candidates.delete(prefix)
+      continue
+    }
     candidates.set(prefix, support)
   }
   if (candidates.size === 0) return null
@@ -404,6 +457,9 @@ export function highlightSegments (events, {
 /**
  * 把 OCR 命中（每帧每条击杀栏的文本）重建成击杀事件。
  *
+ * 事件除 `t` 之外还带 `endT`（该段最后一次出现的时刻）与 `hits`（段内被读到的帧数）：
+ * `mergeVariantEvents` 靠这两个字段区分「同一行淡出时被读成变体」和「真的第二次击杀」。
+ *
  * @param {Array<{t:number,slot:number,text:string,score:number}>} hits
  * @param {{mergeGap?:number,maxAppearance?:number}} [options]
  */
@@ -433,6 +489,7 @@ export function killEvents (hits, { mergeGap = 3.0, maxAppearance = 6.0 } = {}) 
     let start = times[0]
     let maxCount = perFrame.get(times[0])
     let prev = times[0]
+    let frames = 1 // 本段内被读到的帧数（淡出时只闪一帧的那种 blip 靠它识别）
 
     for (let i = 1; i <= times.length; i++) {
       const t = i < times.length ? times[i] : null
@@ -446,6 +503,8 @@ export function killEvents (hits, { mergeGap = 3.0, maxAppearance = 6.0 } = {}) 
         for (let k = 0; k < maxCount; k++) {
           events.push({
             t: psRound(start, 2),
+            endT: psRound(prev, 2),
+            hits: frames,
             slot: slotAt.get(start),
             text,
             score: scoreAt.get(start)
@@ -454,9 +513,11 @@ export function killEvents (hits, { mergeGap = 3.0, maxAppearance = 6.0 } = {}) 
         if (t !== null) {
           start = t
           maxCount = perFrame.get(t)
+          frames = 1
         }
-      } else if (perFrame.get(t) > maxCount) {
-        maxCount = perFrame.get(t)
+      } else {
+        frames++
+        if (perFrame.get(t) > maxCount) maxCount = perFrame.get(t)
       }
       if (t !== null) prev = t
     }

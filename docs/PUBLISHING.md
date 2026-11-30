@@ -1,11 +1,15 @@
 # 公开仓库与插件分发：操作手册
 
-> 盘点时间 2026-11-30（v0.3.1 已发布）。前提：**Tack 是作者自研、尚未完成、也未公开的项目**。
+> 盘点时间 2026-12-01（v0.3.2 已发布）。前提：**Tack 是作者自研、尚未完成、也未公开的项目**。
 > 本文记录"现状、还差什么、怎么做"，不重复 README 里的使用说明。
 
 ## 0. 现状
 
 - 仓库已公开、源码可构建：`kfocr` 不依赖外部 Tack，`cargo build --release --manifest-path kfocr/Cargo.toml` 在 CI 上每次都过。
+- 0.3.2（2026-12-01）已发：tag `v0.3.2`，Release 两个附件 `auto-reel-0.3.2.tgz` 与稳定名
+  `auto-reel.tgz`（同一份，28,416,891 字节）。它是判定逻辑的补丁版：修「本机被杀那行把 ID 截短」
+  与「淡出变体把同一击杀算两次」（BUGS #4 / #5），同一条素材从 7 杀 / 6 段 / 34.52s 收敛到
+  5 杀 / 5 段 / 25.02s。
 - 0.3.1（2026-11-30）已发：tag `v0.3.1`，Release 两个附件 `auto-reel-0.3.1.tgz` 与稳定名
   `auto-reel.tgz`（同一份）。它是 0.3.0 的补丁版：修 `/autoreel/api/health` 报旧版本号，顺带整体翻新文档。
 - 0.3.0（2026-11-30）的资产仍在：`auto-reel-0.3.0.tgz`（28,412,677 字节）。
@@ -20,12 +24,12 @@
 |---|---|
 | [LICENSE](../LICENSE) | MIT，与 `build-plugin.ps1` 写进包里的那份一致 |
 | [.gitignore](../.gitignore) / [.gitattributes](../.gitattributes) | 排除 `out/`、`dist/`、`kfocr/target/`、`node_modules`、`presentation/out/`；文本统一 LF，`mp4 / DVR / tgz / exe / rten / png / jpg` 标二进制 |
-| [plugin/package.json](../plugin/package.json) | `version: 0.3.1`、`license: MIT`、`engines.dsh: ^0.2.2-rc.3`，`repository` / `homepage` / `bugs` 已填 |
+| [plugin/package.json](../plugin/package.json) | `version: 0.3.2`、`license: MIT`、`engines.dsh: ^0.2.2-rc.3`，`repository` / `homepage` / `bugs` 已填 |
 | `docs/parity-report.json` | **0.3.0 已删除**：PS 引擎下线后不再有双引擎对拍报告；逐字节复核改由 [CHANGELOG.md](../CHANGELOG.md) 0.3.0「一致性复核」记录的四路 A/B 承担（§2.1） |
 | [README](../README.md) | 128 行：功能、安装、运行前提、用法、原理概览、文档索引、已知限制 |
 | [scripts/build-plugin.ps1](../scripts/build-plugin.ps1) | 产出自包含 tgz：`engine/` + `bin/kfocr.exe` + `models/` + 许可，约 27.1 MB |
 | [third_party/](../third_party/README.md) / [THIRD_PARTY.md](../THIRD_PARTY.md) | Tack 源码最小快照（`tack-ocr` + `punct`，双许可全文随目录）与第三方登记（模型 SHA256、Cargo 依赖、打包与不分发项） |
-| 本地 git | `main` 已有提交与标签 `v0.1.0` / `v0.2.0` / `v0.3.0` / `v0.3.1`；远端 `Yur1Chen/AutoReel` |
+| 本地 git | `main` 已有提交与标签 `v0.1.0` / `v0.2.0` / `v0.3.0` / `v0.3.1` / `v0.3.2`；远端 `Yur1Chen/AutoReel` |
 | CI | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)：`js-tests` 跑 `test-events` / `test-host` / `test-client`，`kfocr-build` 用 `cargo build --release` 证明源码可构建 |
 
 ## 2. 源码可构建（已完成）
@@ -65,7 +69,7 @@ tack-core = { git = "https://github.com/Yur1Chen/Tack", rev = "<同一个提交>
    素材（454 MB，2560×1440@60）分别用改前的 PS 引擎、改前的 JS 引擎、当前 CLI、当前插件全链路各跑
    一遍，四份成片 SHA-256 全是 `7EC27529…`，`kills.json` 除 `generatedAt` 外逐字节相同
    （5 杀 / 4 段 / 24.02s / 50.9 MB）；
-2. **打包冒烟**：装 `dist/auto-reel-0.3.1.tgz` → `/autoreel/api/health` 全绿 → 用同一条素材真剪一条，
+2. **打包冒烟**：装 `dist/auto-reel-0.3.2.tgz` → `/autoreel/api/health` 全绿 → 用同一条素材真剪一条，
    成片 SHA-256 仍应以 `7EC27529` 开头，`kills.json` 与上面一致。
 
 不依赖录像与 OCR 的部分随时可跑：`node scripts/test-events.mjs`（合成用例）、
@@ -150,7 +154,7 @@ tack-core = { git = "https://github.com/Yur1Chen/Tack", rev = "<同一个提交>
 ### 还要做
 
 - **版本号**：`plugin/package.json` 的 `version` 与 `scripts/build-plugin.ps1` 的 `$version` 保持一致
-  （当前 `0.3.1`）；`plugin/index.js` 的 `VERSION` 直接读 `package.json`，`/autoreel/api/health` 回报的就是它。
+  （当前 `0.3.2`）；`plugin/index.js` 的 `VERSION` 直接读 `package.json`，`/autoreel/api/health` 回报的就是它。
   每个版本在 [CHANGELOG.md](../CHANGELOG.md) 记一节，Release 正文直接引用。
 - **首图（可选）**：想加就补一张工具卡片 / 面板截图；不加也不影响发布，README 已用文字说明卡片里能看到什么。
 - **隐私**：`out/` 与 `presentation/out/` 已排除；[docs/ENGINE-NOTES.md](ENGINE-NOTES.md) 的实素材
@@ -158,28 +162,28 @@ tack-core = { git = "https://github.com/Yur1Chen/Tack", rev = "<同一个提交>
 - **示例路径**：README / [docs/PLUGIN-PLAN.md](PLUGIN-PLAN.md) 里多处 `D:\AIworks\...` 是作者机器路径，
   建议标注"示例"或换成 `<你的目录>`。
 
-### 发布清单（0.3.1 的实际步骤，换版本号照抄）
+### 发布清单（0.3.2 的实际步骤，换版本号照抄）
 
 ```powershell
 # 1. 改版本号：plugin/package.json 的 version 与 scripts/build-plugin.ps1 的 $version
-#    保持一致（当前 0.3.1）；plugin/index.js 的 VERSION 直接读 package.json，不用改
+#    保持一致（当前 0.3.2）；plugin/index.js 的 VERSION 直接读 package.json，不用改
 
 # 2. 确认工作区干净、测试通过
 node scripts\test-events.mjs; node scripts\test-host.mjs; node scripts\test-client.mjs
 
 # 3. 打包（需要模型目录：-Models 或 TACK_OCR_MODELS；没有模型就加 -NoModels）
-pwsh scripts\build-plugin.ps1                 # → dist/auto-reel-0.3.1.tgz（约 27.1 MB）
-tar -tzf dist\auto-reel-0.3.1.tgz | Select-String 'NOTICE|LICENSE|THIRD_PARTY'   # 许可抽查
+pwsh scripts\build-plugin.ps1                 # → dist/auto-reel-0.3.2.tgz（约 27.1 MB）
+tar -tzf dist\auto-reel-0.3.2.tgz | Select-String 'NOTICE|LICENSE|THIRD_PARTY'   # 许可抽查
 
 # 4. 提交 + 打标签
-git add -A; git commit -m "chore(release): 0.3.1"
-git tag v0.3.1
+git add -A; git commit -m "chore(release): 0.3.2"
+git tag v0.3.2
 git push origin main --tags
 
 # 5. 建 Release，上传两个附件（第二个是稳定名，让 /releases/latest/download/auto-reel.tgz 永远指最新）
-Copy-Item dist\auto-reel-0.3.1.tgz dist\auto-reel.tgz -Force
-gh release create v0.3.1 dist\auto-reel-0.3.1.tgz dist\auto-reel.tgz `
-  --title "0.3.1" --notes "见 CHANGELOG.md 的 0.3.1 一节"
+Copy-Item dist\auto-reel-0.3.2.tgz dist\auto-reel.tgz -Force
+gh release create v0.3.2 dist\auto-reel-0.3.2.tgz dist\auto-reel.tgz `
+  --title "0.3.2" --notes "见 CHANGELOG.md 的 0.3.2 一节"
 
 # 6. 验证"填地址即装"（§2.1 的打包冒烟）
 #    插件页 → 添加插件 → https://github.com/Yur1Chen/AutoReel/releases/latest/download/auto-reel.tgz
@@ -236,5 +240,8 @@ plugin_manager  install_bundle  D:\AIworks\AutoReel\plugin
   结尾才算 tarball，**GitHub 的源码归档 `archive/refs/tags/*.tar.gz` 不算**（里面没有插件包的 `package.json` 结构）。
 - 安装时会读 `engines.dsh` 校验 DSH 版本；git/tarball 装完才检查，装的包必须自己声明 `dsh.bundle.patch`；
   git spec 的固定形式是 `#<40 位提交>&path:/子目录`，且提交必须在远端存在。
+- 2026-12-01 核对：`v0.3.2` 的打包冒烟改用「解包后直接跑包内引擎」——`dist/auto-reel-0.3.2.tgz`
+  里的 `engine/` + `bin/kfocr.exe` + `models/` 对 2026.11.30 素材跑出 5 杀 / 5 段 / 25.02s，
+  成片 SHA-256 `8DC3DE69…`，与仓库 CLI 及插件工具链路逐字节一致。
 - 2026-11-30 核对：`gh release view v0.3.0` 的两个资产是 `auto-reel-0.3.0.tgz` 与 `auto-reel.tgz`，字节数相同（28,412,677）。
 - 2026-11-18 实测：受限沙箱里 cargo 无法写 `~/.cargo`、也无法建立 TLS，所以**改依赖/拉包这一步需要一次性完全权限**；单纯 `cargo build`（依赖已缓存时）不受影响。
