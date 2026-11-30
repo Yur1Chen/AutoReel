@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AutoReel · 把回放剪成高光</title>
+<meta name="description" content="AutoReel 介绍演示稿：读取击杀信息栏，把 NVIDIA 即时回放自动剪成击杀集锦。">
+<style>
+:root{
+  --ink:#1d1d1f;--ink-soft:#424245;--gray:#86868b;--gray-2:#626268;
+  --blue:#0071e3;--blue-dark:#4da3ff;--mist:#f5f5f7;--line:#d8d8de;
+  --white:#fff;--dark:#050506;--scale:1;
+}
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden}
+body{display:flex;align-items:center;justify-content:center;padding-bottom:80px;background:#e9e9ee;color:var(--ink);font-family:"PingFang SC","Microsoft YaHei","Noto Sans CJK SC","Noto Sans SC","Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased}
+body.capture{padding-bottom:0}
+h1,h2,h3,p,ul{margin:0}
+h1,h2,h3{font-weight:600}
+ul{padding:0;list-style:none}
+svg{display:block}
+img{display:block}
+.viewport{position:relative;width:calc(1920px * var(--scale));height:calc(1080px * var(--scale))}
+.slide{position:absolute;left:0;top:0;width:1920px;height:1080px;overflow:hidden;transform-origin:top left;transform:scale(var(--scale));background:white;display:none}
+.slide.active{display:block}
+.dark{background:var(--dark);color:var(--mist)}
+.mist{background:var(--mist)}
+.eyebrow{position:absolute;left:112px;top:76px;font-size:23px;line-height:1.5;color:var(--gray);letter-spacing:1px}
+.dark .eyebrow{color:#8e8e93}
+.foot{position:absolute;left:112px;right:150px;bottom:52px;font-size:18px;line-height:1.5;color:#86868b}
+.dark .foot{color:#77777d}
+.page-number{position:absolute;right:108px;bottom:52px;color:#9b9b9f;font:18px "Segoe UI","Helvetica Neue",Arial,sans-serif;letter-spacing:2px}
+.dark .page-number{color:#66666c}
+.accent{color:var(--blue)}
+.dark .accent{color:var(--blue-dark)}
+.num{font-family:"Segoe UI","Helvetica Neue",Arial,sans-serif;font-variant-numeric:tabular-nums}
+.brand{display:flex;align-items:center;gap:14px}
+.brand img{width:38px;height:38px}
+.brand span{font-size:24px;font-weight:600;letter-spacing:.2px}
+.deck-nav{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:14px;padding:8px 12px;background:#fffffff0;border-radius:30px;box-shadow:0 4px 20px #0001;z-index:50;font-size:14px;white-space:nowrap}
+.deck-nav button{font:inherit;border:0;border-radius:22px;background:transparent;color:#555560;padding:11px 18px;cursor:pointer}
+.deck-nav button:hover{background:#eeeef2}
+.deck-nav .counter{min-width:65px;text-align:center;color:#777780}
+.capture [data-deck-ui]{display:none!important}
+
+/* 01 cover */
+.s1{background:radial-gradient(1100px 720px at 84% 38%,#0c1a2c 0%,#050506 62%)}
+.s1 .brand{position:absolute;left:112px;top:62px}
+.s1 .kicker{position:absolute;left:112px;top:160px;font-size:18px;letter-spacing:5px;color:#74747a;text-transform:uppercase}
+.s1 h1{position:absolute;left:108px;top:258px;width:920px;font-size:100px;line-height:1.18;letter-spacing:-3px}
+.s1 .sub{position:absolute;left:112px;top:632px;width:780px;font-size:30px;line-height:1.68;color:#a1a1a6}
+.s1 .shot{position:absolute;left:940px;top:200px;width:880px;height:495px;border-radius:36px;overflow:hidden;border:1px solid #ffffff24;box-shadow:0 34px 90px #000000a8}
+.s1 .shot img{width:100%;height:100%;object-fit:cover}
+.s1 .chip{position:absolute;left:940px;top:720px;display:flex;align-items:center;gap:12px;padding:12px 20px;border-radius:999px;background:#ffffff12;border:1px solid #ffffff1f;color:#d6d6db;font-size:20px}
+.s1 .chip .dot{width:8px;height:8px;border-radius:50%;background:var(--blue-dark)}
+.s1 .caption{position:absolute;left:940px;top:780px;font-size:17px;color:#77777d}
+
+/* 02 pain */
+.s2 h1{position:absolute;left:108px;top:146px;width:1420px;font-size:72px;line-height:1.26;letter-spacing:-1.6px}
+.s2 .sub{position:absolute;left:112px;top:356px;width:880px;font-size:29px;line-height:1.7;color:var(--gray-2)}
+.s2 .timeline{position:absolute;left:112px;top:520px;width:1696px;height:250px}
+.s2 .track{position:absolute;left:0;top:94px;width:100%;height:18px;background:#e3e3e8;border-radius:9px}
+.s2 .seg{position:absolute;top:94px;height:18px;background:var(--blue);border-radius:9px}
+.s2 .kill{position:absolute;top:88px;width:4px;height:30px;background:#fff;border-radius:2px}
+.s2 .bracket{position:absolute;left:58.75%;width:37.1%;top:38px;height:22px;border-top:2px solid var(--blue);border-left:2px solid var(--blue);border-right:2px solid var(--blue);border-radius:2px}
+.s2 .bracket-label{position:absolute;left:58.75%;width:37.1%;top:4px;text-align:center;font-size:20px;color:var(--blue);letter-spacing:.5px}
+.s2 .zero,.s2 .full{position:absolute;top:126px;font-size:17px;color:var(--gray)}
+.s2 .zero{left:0}
+.s2 .full{right:0}
+.s2 .flow{position:absolute;left:112px;top:824px;display:flex;align-items:center;gap:22px;font-size:23px;color:var(--gray-2)}
+.s2 .flow b{font-weight:500;color:var(--ink)}
+.s2 .flow .arrow{color:#b8b8c0}
+.s2 .quote{position:absolute;left:112px;top:910px;font-size:38px;line-height:1.4;letter-spacing:-.5px}
+.s2 .quote span{color:var(--blue)}
+
+/* 03 one sentence */
+.s3 h1{position:absolute;left:108px;top:142px;font-size:76px;line-height:1.22;letter-spacing:-1.8px}
+.s3 .bubble{position:absolute;left:112px;top:376px;width:1210px;min-height:152px;background:var(--mist);border-radius:38px;display:flex;align-items:center;gap:26px;padding:0 56px}
+.s3 .bubble .dot{width:12px;height:12px;border-radius:50%;background:var(--blue);flex:none}
+.s3 .bubble p{font-size:52px;line-height:1.35;letter-spacing:-1px}
+.s3 .arrow{position:absolute;left:1334px;top:428px;font-size:30px;line-height:1;color:var(--blue)}
+.s3 .result{position:absolute;left:1370px;top:376px;width:438px;height:152px;background:#0b0b0f;border:1px solid #202027;border-radius:32px;padding:20px 26px;color:#f5f5f7;box-shadow:0 18px 40px #1616241f}
+.s3 .r-head{display:flex;align-items:center;justify-content:space-between}
+.s3 .r-head span{font-size:16px;color:#8e8e93;letter-spacing:1px}
+.s3 .r-head svg{width:22px;height:22px;color:var(--blue-dark)}
+.s3 .r-time{font-size:54px;line-height:1.05;letter-spacing:-2px;margin-top:4px}
+.s3 .r-time small{font-size:20px;letter-spacing:0;color:#8e8e93;margin-left:3px}
+.s3 .r-meta{font-size:16px;color:#a1a1a6;margin-top:2px}
+.s3 .cue{position:absolute;left:120px;top:552px;font-size:20px;color:var(--gray)}
+.s3 .steps{position:absolute;left:112px;top:646px;width:1696px;display:grid;grid-template-columns:repeat(3,1fr);gap:52px}
+.s3 .step{border-top:1px solid var(--line);padding-top:22px}
+.s3 .step .no{font-size:17px;color:var(--blue);letter-spacing:2px}
+.s3 .step h3{font-size:30px;line-height:1.35;margin-top:12px}
+.s3 .step p{font-size:20px;line-height:1.6;color:var(--gray-2);margin-top:10px}
+.s3 .entries{position:absolute;left:112px;top:900px;width:1696px;border-top:1px solid var(--line);padding-top:22px;display:flex;align-items:center;gap:34px}
+.s3 .entries .label{font-size:17px;color:var(--gray);letter-spacing:1px;width:96px;flex:none}
+.s3 .entry{display:flex;align-items:center;gap:9px;font-size:19px;color:var(--ink-soft)}
+.s3 .entry svg{width:18px;height:18px;color:var(--blue);flex:none}
+
+/* 04 mechanism */
+.s4 h1{position:absolute;left:108px;top:142px;width:800px;font-size:64px;line-height:1.25;letter-spacing:-1.4px}
+.s4 .body{position:absolute;left:112px;top:424px;width:730px;font-size:27px;line-height:1.72;color:#b0b0b5}
+.s4 .trust{position:absolute;left:112px;top:676px;width:730px;border-top:1px solid #ffffff1c;padding-top:26px}
+.s4 .trust-row{display:flex;align-items:center;gap:14px;font-size:21px;line-height:1.5;color:#c7c7cc;margin-bottom:20px}
+.s4 .trust-row svg{width:20px;height:20px;color:var(--blue-dark);flex:none}
+.s4 .hudwrap{position:absolute;left:980px;top:160px;width:828px;height:466px;border-radius:28px;overflow:hidden;border:1px solid #ffffff1f;box-shadow:0 24px 60px #00000080}
+.s4 .hudwrap img{width:100%;height:100%;object-fit:cover}
+.s4 .roi{position:absolute;right:0;top:8.68%;width:29.7%;height:10.8%;border:2px solid var(--blue-dark);border-radius:8px;box-shadow:0 0 0 4px #4da3ff1a}
+.s4 .hud-caption{position:absolute;left:980px;top:122px;font-size:17px;color:#8e8e93}
+.s4 .hud-caption b{color:var(--blue-dark);font-weight:500}
+.s4 .crop-title{position:absolute;left:980px;top:650px;font-size:17px;color:#8e8e93}
+.s4 .crop{position:absolute;left:980px;top:680px;width:760px;height:190px;border-radius:16px;overflow:hidden;border:1px solid #ffffff24}
+.s4 .crop img{width:100%;height:100%;object-fit:cover}
+.s4 .crop-note{position:absolute;left:980px;top:890px;font-size:20px;color:#b0b0b5}
+.s4 .crop-note .gold{color:#f5c518}
+.s4 .crop-note .you{color:var(--blue-dark)}
+
+/* 05 adaptive */
+.s5 h1{position:absolute;left:108px;top:142px;width:980px;font-size:68px;line-height:1.25;letter-spacing:-1.5px}
+.s5 .sub{position:absolute;left:112px;top:348px;width:840px;font-size:28px;line-height:1.7;color:var(--gray-2)}
+.s5 .grid{position:absolute;left:112px;top:474px;width:900px;display:grid;grid-template-columns:1fr 1fr;gap:34px 48px}
+.s5 .item{border-top:1px solid var(--line);padding-top:20px}
+.s5 .item svg{width:42px;height:42px;color:var(--blue)}
+.s5 .item h3{font-size:28px;line-height:1.35;margin-top:14px}
+.s5 .item p{font-size:20px;line-height:1.55;color:var(--gray-2);margin-top:8px}
+.s5 .panel{position:absolute;left:1080px;top:300px;width:728px;height:520px;background:#fff;border-radius:56px;box-shadow:0 20px 46px #1616240a;padding:46px 48px 40px}
+.s5 .panel .p-title{font-size:23px;line-height:1.5;color:var(--gray-2)}
+.s5 .panel .p-sub{font-size:17px;color:var(--gray);margin-top:8px}
+.s5 .mons{display:flex;align-items:flex-end;gap:18px;margin-top:52px;padding-top:32px;border-top:1px solid #ececf0;height:136px}
+.s5 .mon{position:relative;border:2px solid #c9c9d0;border-radius:12px;background:#fbfbfd;flex:none}
+.s5 .mon.w169{width:184px;height:104px}
+.s5 .mon.w219{width:242px;height:104px}
+.s5 .mon.w1610{width:166px;height:104px}
+.s5 .mon .mini-roi{position:absolute;top:8%;right:0;width:38%;height:28%;border:2px solid var(--blue);border-radius:3px}
+.s5 .mon-labels{display:flex;gap:18px;margin-top:12px}
+.s5 .mon-labels span{font-size:17px;color:var(--gray);text-align:center}
+.s5 .mon-labels .l169{width:184px}
+.s5 .mon-labels .l219{width:242px}
+.s5 .mon-labels .l1610{width:166px}
+.s5 .panel .p-foot{font-size:17px;color:var(--gray);margin-top:34px;padding-top:20px;border-top:1px solid #ececf0}
+
+/* 06 result */
+.s6 h1{position:absolute;left:108px;top:140px;font-size:76px;line-height:1.22;letter-spacing:-1.8px}
+.s6 .label{position:absolute;left:112px;top:356px;font-size:18px;color:#8e8e93;letter-spacing:2px}
+.s6 .big{position:absolute;left:104px;top:390px;font-size:154px;line-height:1;letter-spacing:-6px;color:#fff}
+.s6 .big small{font-size:50px;letter-spacing:0;color:#8e8e93;margin-left:6px}
+.s6 .stats{position:absolute;left:112px;top:592px;display:flex;align-items:flex-start;gap:0}
+.s6 .stat{padding-right:40px;margin-right:40px;border-right:1px solid #ffffff1f}
+.s6 .stat:last-child{border-right:0;margin-right:0;padding-right:0}
+.s6 .stat b{display:block;font-size:44px;line-height:1.1;font-weight:600;font-family:"Segoe UI","Helvetica Neue",Arial,sans-serif}
+.s6 .stat span{display:block;font-size:17px;color:#8e8e93;margin-top:7px}
+.s6 .speed{position:absolute;left:112px;top:752px;font-size:25px;line-height:1.5;color:#a1a1a6}
+.s6 .speed b{color:var(--blue-dark);font-weight:600}
+.s6 .not-preview{position:absolute;left:112px;top:824px;font-size:20px;color:#77777d}
+.s6 .bridge{position:absolute;left:112px;top:884px;font-size:20px;color:#77777d}
+.s6 .source{position:absolute;left:820px;top:372px;width:1000px}
+.s6 .source .src-label{font-size:18px;color:#8e8e93}
+.s6 .source .src-track{position:relative;width:1000px;height:14px;background:#1d1d22;border-radius:7px;margin-top:14px}
+.s6 .source .src-seg{position:absolute;top:0;height:14px;background:var(--blue);border-radius:7px}
+.s6 .source .src-kill{position:absolute;top:-5px;width:2px;height:24px;background:#fff;border-radius:1px}
+.s6 .source .src-zero,.s6 .source .src-full{position:absolute;top:44px;font-size:16px;color:#77777d}
+.s6 .source .src-zero{left:0}
+.s6 .source .src-full{right:0}
+.s6 .table{position:absolute;left:820px;top:512px;width:1000px}
+.s6 .thead{display:grid;grid-template-columns:180px 1fr 100px;padding-bottom:12px;border-bottom:1px solid #ffffff1f;font-size:16px;color:#77777d;letter-spacing:1px}
+.s6 .thead .r{text-align:right}
+.s6 .row{display:grid;grid-template-columns:180px 1fr 100px;align-items:center;min-height:80px;border-bottom:1px solid #ffffff12;font-size:23px;line-height:1.4}
+.s6 .row .time{color:#8e8e93;font-size:20px}
+.s6 .row .who{color:#f5f5f7;padding-right:18px}
+.s6 .row .who .tag{display:inline-block;margin-left:8px;padding:2px 8px;border-radius:6px;background:#4da3ff1f;color:var(--blue-dark);font-size:15px;vertical-align:2px}
+.s6 .row .dur{text-align:right;color:#8e8e93;font-size:19px}
+.s6 .note{position:absolute;left:820px;top:928px;width:1000px;font-size:16px;color:#77777d;line-height:1.5}
+
+/* 07 library */
+.s7 h1{position:absolute;left:108px;top:142px;width:640px;font-size:66px;line-height:1.26;letter-spacing:-1.5px}
+.s7 .body{position:absolute;left:112px;top:358px;width:640px;font-size:26px;line-height:1.7;color:var(--gray-2)}
+.s7 .list{position:absolute;left:112px;top:540px;width:540px}
+.s7 .list li{display:flex;align-items:center;gap:14px;font-size:23px;line-height:1.5;color:var(--ink-soft);padding:19px 0;border-bottom:1px solid #e6e6ea}
+.s7 .list li i{width:7px;height:7px;border-radius:50%;background:var(--blue);flex:none}
+.s7 .stat{position:absolute;left:112px;top:786px;font-size:20px;color:var(--gray)}
+.s7 .stat b{color:var(--ink);font-weight:600;font-family:"Segoe UI","Helvetica Neue",Arial,sans-serif}
+.s7 .shot{position:absolute;left:760px;top:136px;width:1040px;height:800px;border-radius:36px;overflow:hidden;box-shadow:0 30px 70px #1616241f;background:#0b0b0f}
+.s7 .shot img{width:100%;height:100%;object-fit:cover;object-position:top}
+.s7 .inset{position:absolute;left:690px;top:678px;width:460px;height:288px;border-radius:24px;overflow:hidden;border:8px solid #fff;box-shadow:0 24px 54px #16162433;background:#0b0b0f}
+.s7 .inset img{width:100%;height:100%;object-fit:cover}
+
+/* 08 boundaries */
+.s8 h1{position:absolute;left:108px;top:140px;width:1320px;font-size:68px;line-height:1.26;letter-spacing:-1.5px}
+.s8 .sub{position:absolute;left:112px;top:340px;width:1100px;font-size:28px;line-height:1.7;color:var(--gray-2)}
+.s8 .cols{position:absolute;left:112px;top:486px;width:1696px;display:grid;grid-template-columns:1fr 1fr;gap:96px}
+.s8 .col h3{font-size:29px;line-height:1.4;display:flex;align-items:center;gap:12px}
+.s8 .col h3 i{width:8px;height:8px;border-radius:50%;flex:none}
+.s8 .col.good h3 i{background:var(--blue)}
+.s8 .col.bad h3 i{background:#b8b8c0}
+.s8 .col ul{margin-top:22px}
+.s8 .col li{display:flex;align-items:flex-start;gap:14px;font-size:23px;line-height:1.6;color:var(--ink-soft);padding:22px 0;border-bottom:1px solid #e6e6ea}
+.s8 .col.bad li{color:var(--gray-2)}
+.s8 .col li svg{width:22px;height:22px;flex:none;margin-top:2px}
+.s8 .col.good li svg{color:var(--blue)}
+.s8 .col.bad li svg{color:#a1a1a8}
+.s8 .divider{position:absolute;left:956px;top:486px;width:1px;height:350px;background:#e3e3e8}
+.s8 .version{position:absolute;left:112px;top:942px;font-size:17px;color:var(--gray)}
+
+/* 09 close */
+.s9{background:radial-gradient(900px 620px at 78% 46%,#0c1a2c 0%,#050506 64%)}
+.s9 h1{position:absolute;left:108px;top:238px;width:1000px;font-size:96px;line-height:1.2;letter-spacing:-3px}
+.s9 .sub{position:absolute;left:112px;top:512px;font-size:31px;line-height:1.5;color:#a1a1a6}
+.s9 .quote{position:absolute;left:112px;top:598px;border-left:4px solid var(--blue-dark);padding-left:28px;font-size:50px;line-height:1.35;letter-spacing:-1px}
+.s9 .cta{position:absolute;left:112px;top:760px;font-size:29px;color:var(--blue-dark);letter-spacing:.2px}
+.s9 .cta span{margin-left:10px}
+.s9 .cta-note{position:absolute;left:112px;top:808px;font-size:18px;color:#77777d}
+.s9 .reel{position:absolute;left:1330px;top:270px;width:430px;height:430px}
+.s9 .legal{position:absolute;left:112px;right:150px;bottom:52px;font-size:14px;line-height:1.5;color:#5e5e64}
+
+@media print{@page{size:1920px 1080px;margin:0}html,body{display:block;width:1920px;height:auto;overflow:visible;background:white;padding:0}.viewport{width:1920px;height:auto}.slide{position:relative;display:block!important;transform:none;break-after:page}.slide:last-child{break-after:auto}[data-deck-ui]{display:none!important}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}*{box-shadow:none!important}.s5 .panel,.s7 .shot{border:1px solid #ececf0}}
+</style>
+</head>
+<body>
+<main class="viewport">
+
+<!-- 01 -->
+<section class="slide dark s1" data-page="01" aria-label="封面">
+  <div class="brand"><img src="assets/icon.svg" alt=""><span>AutoReel</span></div>
+  <p class="kicker">AUTO HIGHLIGHT REEL</p>
+  <h1>高光，不该<br>埋在<span class="accent">回放</span>里。</h1>
+  <p class="sub">AutoReel 读取击杀信息栏，把每一次击杀的前后几秒剪出来，拼成一条能直接发的集锦。</p>
+  <div class="shot"><img src="assets/cover.jpg" alt="Valorant 实测画面"></div>
+  <div class="chip"><span class="dot"></span><span>一条成片 · 00:25</span></div>
+  <p class="caption">画面来自项目实测素材 · 2560×1440</p>
+  <p class="foot">DeepSeek Harness 插件 · Windows · MIT</p>
+  <div class="page-number">01</div>
+</section>
+
+<!-- 02 -->
+<section class="slide mist s2" data-page="02" aria-label="痛点">
+  <p class="eyebrow">现在的情况</p>
+  <h1>录一场只要一个键，<br>剪一条却要<span class="accent">来回拖时间轴</span>。</h1>
+  <p class="sub">NVIDIA 即时回放会把整段都留下。想发一条高光，得自己找击杀、对时间、切片段、再拼起来。</p>
+  <div class="timeline">
+    <div class="bracket-label">真正想留的 25 秒</div>
+    <div class="bracket"></div>
+    <div class="track"></div>
+    <div class="seg" style="left:58.75%;width:4.17%"></div>
+    <div class="seg" style="left:66.25%;width:4.17%"></div>
+    <div class="seg" style="left:75.83%;width:4.17%"></div>
+    <div class="seg" style="left:87.5%;width:8.33%"></div>
+    <div class="kill" style="left:61.7%"></div>
+    <div class="kill" style="left:69.2%"></div>
+    <div class="kill" style="left:78.75%"></div>
+    <div class="kill" style="left:90.4%"></div>
+    <div class="kill" style="left:93.75%"></div>
+    <p class="zero">0s</p>
+    <p class="full">120s</p>
+  </div>
+  <div class="flow"><b>找击杀</b><span class="arrow">→</span><b>对时间</b><span class="arrow">→</span><b>切片段</b><span class="arrow">→</span><b>拼接</b><span class="arrow">→</span><b>导出</b></div>
+  <p class="quote">真正想发的，可能只有 <span>25 秒</span>。</p>
+  <p class="foot">一条 120 秒的 2K 回放，5 次击杀，最后只需要 4 段。</p>
+  <div class="page-number">02</div>
+</section>
+
+<!-- 03 -->
+<section class="slide s3" data-page="03" aria-label="一句话用法">
+  <p class="eyebrow">用法</p>
+  <h1>一句话，<br>换一条成片。</h1>
+  <div class="bubble"><span class="dot"></span><p>把最近一条回放剪一下。</p></div>
+  <p class="arrow">→</p>
+  <div class="result">
+    <div class="r-head"><span>剪完</span><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg></div>
+    <p class="r-time num">25.02<small>s</small></p>
+    <p class="r-meta">5 杀 · 4 段 · 54.8 MB</p>
+  </div>
+  <p class="cue">你说的话，就是全部参数。</p>
+  <div class="steps">
+    <div class="step"><p class="no">01</p><h3>说一句</h3><p>省略文件路径，默认拿最新一条回放。</p></div>
+    <div class="step"><p class="no">02</p><h3>等它读完</h3><p>读击杀、切片、拼接都在后台完成。</p></div>
+    <div class="step"><p class="no">03</p><h3>拿到成片</h3><p>成片放进输出目录，旁边还有封面和击杀清单。</p></div>
+  </div>
+  <div class="entries">
+    <span class="label">四个入口</span>
+    <span class="entry"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/></svg>对话</span>
+    <span class="entry"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>工具卡片</span>
+    <span class="entry"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>右侧栏</span>
+    <span class="entry"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-6-6-6"/><path d="M12 19h8"/></svg>命令行</span>
+  </div>
+  <p class="foot">默认取最新一条回放；也可以在面板里选文件、改击杀前后秒数。</p>
+  <div class="page-number">03</div>
+</section>
+
+<!-- 04 -->
+<section class="slide dark s4" data-page="04" aria-label="识别机制">
+  <p class="eyebrow">它怎么知道</p>
+  <h1>它不猜你在打谁，<br>它读右上角的<br><span class="accent">击杀信息栏</span>。</h1>
+  <p class="body">每 0.5 秒看一次画面，认出每一行「击杀者 → 受害者」。行首亮着金框的那一行，才是你。</p>
+  <div class="trust">
+    <div class="trust-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>只读录像文件</div>
+    <div class="trust-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>不注入游戏、不读内存</div>
+    <div class="trust-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>不上传视频</div>
+  </div>
+  <p class="hud-caption">右上角 <b>3 个槽位</b> · 每 0.5 秒读一次</p>
+  <div class="hudwrap">
+    <img src="assets/hud.jpg" alt="Valorant 右上角击杀信息栏">
+    <div class="roi"></div>
+  </div>
+  <p class="crop-title">放大：同一帧里的两行</p>
+  <div class="crop"><img src="assets/killfeed.jpg" alt="放大的击杀信息栏"></div>
+  <p class="crop-note">上行是别人的击杀；下行<span class="gold">金框</span>才是<span class="you">你</span>。</p>
+  <p class="foot">识别区域按画面高度缩放并贴右边缘；1080p / 2K / 4K 用同一套规则。</p>
+  <div class="page-number">04</div>
+</section>
+
+<!-- 05 -->
+<section class="slide mist s5" data-page="05" aria-label="自适应能力">
+  <p class="eyebrow">不用重新教它</p>
+  <h1>换账号、换分辨率，<br>都不用<span class="accent">重新设置</span>。</h1>
+  <p class="sub">它按画面自己找击杀条，不用报 ID，也不用选分辨率。</p>
+  <div class="grid">
+    <div class="item">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
+      <h3>自动认人</h3><p>换账号、换局，不用先报 ID。</p>
+    </div>
+    <div class="item">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+      <h3>分辨率自适应</h3><p>1080p / 2K / 4K / 21:9 / 16:10。</p>
+    </div>
+    <div class="item">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h9M4 12h6M4 17h9"/><path d="m15 8 5 4-5 4"/></svg>
+      <h3>连杀并段</h3><p>同一场交战只出一段，不重复。</p>
+    </div>
+    <div class="item">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 8v4l3 2"/></svg>
+      <h3>跨回合也认得</h3><p>复活、换边、重名，都不弄丢击杀。</p>
+    </div>
+  </div>
+  <div class="panel">
+    <p class="p-title">同一套规则：贴右边缘，按高度缩放</p>
+    <p class="p-sub">不用选分辨率，也不用配参数。</p>
+    <div class="mons">
+      <div class="mon w169"><span class="mini-roi"></span></div>
+      <div class="mon w219"><span class="mini-roi"></span></div>
+      <div class="mon w1610"><span class="mini-roi"></span></div>
+    </div>
+    <div class="mon-labels"><span class="l169">16:9</span><span class="l219">21:9</span><span class="l1610">16:10</span></div>
+    <p class="p-foot">1080p · 2K · 4K · 21:9 · 16:10</p>
+  </div>
+  <p class="foot">同一套规则来自「按高度等比缩放 + 横向贴右边缘」；需要时也可以手动改识别区域。</p>
+  <div class="page-number">05</div>
+</section>
+
+<!-- 06 -->
+<section class="slide dark s6" data-page="06" aria-label="实测结果">
+  <p class="eyebrow">一条真实素材</p>
+  <h1>120 秒进，<br><span class="accent">25 秒</span>出。</h1>
+  <p class="label">成片时长</p>
+  <p class="big num">25.02<small>s</small></p>
+  <div class="stats">
+    <div class="stat"><b class="num">5</b><span>击杀</span></div>
+    <div class="stat"><b class="num">4</b><span>段</span></div>
+    <div class="stat"><b class="num">54.8</b><span>MB</span></div>
+  </div>
+  <p class="speed">测试机上，从回放到成片约 <b>20 秒</b>。</p>
+  <p class="not-preview">这是成片，不是预览。</p>
+  <p class="bridge">直接发，或者留在作品库里。</p>
+  <div class="source">
+    <p class="src-label">120.0s 素材 · 4 段落在后半程</p>
+    <div class="src-track">
+      <div class="src-seg" style="left:58.75%;width:4.17%"></div>
+      <div class="src-seg" style="left:66.25%;width:4.17%"></div>
+      <div class="src-seg" style="left:75.83%;width:4.17%"></div>
+      <div class="src-seg" style="left:87.5%;width:8.33%"></div>
+      <div class="src-kill" style="left:61.7%"></div>
+      <div class="src-kill" style="left:69.2%"></div>
+      <div class="src-kill" style="left:78.75%"></div>
+      <div class="src-kill" style="left:90.4%"></div>
+      <div class="src-kill" style="left:93.75%"></div>
+      <span class="src-zero">0s</span><span class="src-full">120s</span>
+    </div>
+  </div>
+  <div class="table">
+    <div class="thead"><span>源区间</span><span>击杀</span><span class="r">成片时长</span></div>
+    <div class="row"><span class="time num">70.5–75.5s</span><span class="who">夜色冷 → 哪里都有雪</span><span class="dur num">5.0s</span></div>
+    <div class="row"><span class="time num">79.5–84.5s</span><span class="who">夜色冷 → jw88488</span><span class="dur num">5.0s</span></div>
+    <div class="row"><span class="time num">91.0–96.0s</span><span class="who">夜色冷 → 暴风无敌大铁牛</span><span class="dur num">5.0s</span></div>
+    <div class="row"><span class="time num">105.0–115.0s</span><span class="who">夜色冷 → 美丽绝育大蟑螂 / wzy27<span class="tag">并成一段</span></span><span class="dur num">10.0s</span></div>
+  </div>
+  <p class="note">实测素材：2025.09.14 10.48.16.04.DVR.mp4 · 2560×1440 / 60fps · RTX 4070 / 16 线程</p>
+  <div class="page-number">06</div>
+</section>
+
+<!-- 07 -->
+<section class="slide s7" data-page="07" aria-label="作品库">
+  <p class="eyebrow">剪完之后</p>
+  <h1>剪完的片子，<br>自己排成<span class="accent">一面墙</span>。</h1>
+  <p class="body">每条成片都有真帧封面、时长和体积；<br>新剪的还会带上杀数和连杀等级。<br>能搜、能筛、能收藏，点开就播。</p>
+  <ul class="list">
+    <li><i></i>真帧封面，不是占位图</li>
+    <li><i></i>ACE · 4K · 3K 连杀等级</li>
+    <li><i></i>搜索、收藏、点开就播</li>
+  </ul>
+  <p class="stat">本机原型里：<b>13</b> 部成片，<b>35+</b> 次击杀</p>
+  <div class="shot"><img src="assets/wall.jpg" alt="AutoReel 作品库界面"></div>
+  <div class="inset"><img src="assets/theater.jpg" alt="作品库播放界面"></div>
+  <p class="foot">作品库界面为设计原型，使用本机真实成片驱动。</p>
+  <div class="page-number">07</div>
+</section>
+
+<!-- 08 -->
+<section class="slide s8" data-page="08" aria-label="能力边界">
+  <p class="eyebrow">边界</p>
+  <h1>它只做一件事，<br>也先把<span class="accent">边界</span>说清楚。</h1>
+  <p class="sub">这不是万能剪辑器。它只把「从回放里找击杀、剪成集锦」做完整，其他交给你。</p>
+  <div class="cols">
+    <div class="col good">
+      <h3><i></i>适合你，如果…</h3>
+      <ul>
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>你在 Windows 上用 NVIDIA 即时回放。</li>
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>你玩 Valorant，想要一条能直接发的击杀集锦。</li>
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>你愿意装 ffmpeg 9——一条 winget 命令。</li>
+      </ul>
+    </div>
+    <div class="col bad">
+      <h3><i></i>现在还不行…</h3>
+      <ul>
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>同屏第 4 条以上击杀可能漏；只读 3 个槽位。</li>
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>只剪击杀：不配乐、不加转场 / 字幕、不认地图和武器。</li>
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>只在 Windows 验证；识别模型用的是固定快照。</li>
+      </ul>
+    </div>
+    <div class="divider"></div>
+  </div>
+  <p class="version">当前版本 0.2.1 · 2026-11-25 · Windows</p>
+  <p class="foot">先把期待放对位置，比事后解释更有用。</p>
+  <div class="page-number">08</div>
+</section>
+
+<!-- 09 -->
+<section class="slide dark s9" data-page="09" aria-label="收束">
+  <p class="eyebrow">下一步</p>
+  <h1>回放留着，<br><span class="accent">高光</span>剪出来。</h1>
+  <p class="sub">装好之后，只要说一句：</p>
+  <p class="quote">把最近一条回放剪一下。</p>
+  <p class="cta">github.com/Yur1Chen/AutoReel <span>→</span></p>
+  <p class="cta-note">Release 里下载 auto-reel.tgz · 装完刷新页面</p>
+  <svg class="reel" viewBox="0 0 430 430" fill="none" aria-hidden="true">
+    <circle cx="215" cy="215" r="196" stroke="#232329" stroke-width="2"/>
+    <circle cx="215" cy="215" r="154" stroke="#2b2b33" stroke-width="2"/>
+    <path d="M215 61a154 154 0 0 1 109 45" stroke="#4da3ff" stroke-width="7" stroke-linecap="round"/>
+    <path d="M369 215a154 154 0 0 1-45 109" stroke="#4da3ff" stroke-width="7" stroke-linecap="round" opacity=".7"/>
+    <path d="M215 369a154 154 0 0 1-109-45" stroke="#4da3ff" stroke-width="7" stroke-linecap="round" opacity=".45"/>
+    <path d="M61 215a154 154 0 0 1 45-109" stroke="#4da3ff" stroke-width="7" stroke-linecap="round" opacity=".25"/>
+    <path d="M187 170l70 45-70 45z" fill="#f5f5f7"/>
+    <circle cx="215" cy="215" r="7" fill="#4da3ff"/>
+  </svg>
+  <p class="legal">游戏画面来自项目实测录像；Valorant 为 Riot Games 商标。AutoReel 代码 MIT 许可。</p>
+  <div class="page-number">09</div>
+</section>
+
+</main>
+<nav class="deck-nav" data-deck-ui aria-label="演示导航"><button id="previous" type="button">← 上一页</button><span class="counter"></span><button id="next" type="button">下一页 →</button></nav>
+<script>
+(()=>{
+ const slides=[...document.querySelectorAll('.viewport > .slide')];let current=0;
+ function fit(){const full=document.body.classList.contains('capture')||document.fullscreenElement;document.documentElement.style.setProperty('--scale',Math.min(innerWidth/1920,(innerHeight-(full?0:80))/1080));}
+ function show(index){current=Math.max(0,Math.min(slides.length-1,index));slides.forEach((s,i)=>s.classList.toggle('active',i===current));const counter=document.querySelector('.counter');if(counter)counter.textContent=String(current+1).padStart(2,'0')+' / '+String(slides.length).padStart(2,'0');}
+ document.querySelector('#previous').onclick=()=>show(current-1);document.querySelector('#next').onclick=()=>show(current+1);
+ addEventListener('resize',fit);addEventListener('keydown',e=>{if(e.key==='ArrowRight'||e.key===' '){e.preventDefault();show(current+1);}if(e.key==='ArrowLeft')show(current-1);if(e.key==='Home')show(0);if(e.key==='End')show(slides.length-1);});
+ window.yuDeck={show,fit,get count(){return slides.length;}};show(0);fit();
+})();
+</script>
+</body>
+</html>
