@@ -1,7 +1,7 @@
 //! 用 tack-ocr 识别一张或多张图片，打印每行文本 + 框坐标。
 //!
 //! 用法：
-//!   kfocr <图片> [<图片2> ...]      单张或少量图片
+//!   kfocr <图片> [<图片2> ...]     单张或少量图片
 //!   kfocr --list <文件>             每行一个图片路径，模型只加载一次
 //!   kfocr --marker <比例> --list <文件>
 //!                                   只采样「行首淡黄像素占比」，不做 OCR（供引擎判本机 ID）
@@ -10,21 +10,29 @@
 //!   --models <目录>                 模型目录（也读环境变量 TACK_OCR_MODELS；两者都没有就报错退出）
 //!   --no-prefilter                  关掉前置空槽/底色过滤（A/B 用）
 //!   --no-dedup                      关掉帧间去重（A/B 用）
+//!   --no-crop                       关掉击杀横幅「先切后识」预处理（A/B 用）
+//!   --debug-crop <目录>             把切出来的 killer/victim 子图落盘到指定目录，方便肉眼核对
 //!   --prefilter-min <比例>          前置过滤的「击杀条像素占比」阈值，默认 0.06
-//!   --dedup-max <比例>              判定两帧相同的平均绝对差上限（0–1），默认 0.012
+//!   --dedup-max <比例>              判定两帧相同的平均绝对差上限（0-1），默认 0.012
 //!
 //! 批量模式（图片数 > 1）下，每张图之前先输出一行 `F<TAB><路径>` 作为分组标记，
 //! 其后是该图的识别结果：
 //!   i \t y0 \t y1 \t x0 \t x1 \t score \t text
 //!
 //! 性能（docs/BENCHMARKS.md）：
-//!   1. 前置过滤： killings 条只在屏幕上有击杀时才存在。一帧裁剪图里若几乎没有击杀条
-//!      的底色/文字/图标像素，就直接跳过推理——空槽占绝大多数帧（实测 720 帧里 499 帧
-//!      没有任何文本），这一步砍掉的是纯浪费。
-//!   2. 帧间去重：击杀条一行停留 4–5s，2fps 下连续 6–10 帧内容几乎不变。把上一帧降采样
-//!      成 32×8 灰度块算平均绝对差（MAD），够像就直接复用上一帧的识别结果，不再推理。
-//!      去重只在同一槽位（同一父目录）内做，槽位切换时自然不成立。
+//! 1. 前置过滤：killings 条只在屏幕上有击杀时才存在。一帧截图里若几乎没有击杀条
+//!    的底色/文字/图标像素，就直接跳过推理——空槽占绝大多数帧（实测 720 帧里 499 帧
+//!    没有任何文本），这一步砍掉的是纯浪费。
+//! 2. 帧间去重：击杀条一行停留 4-5s，2fps 下连续 6-10 帧内容几乎不变。把上一帧采样
+//!    成 32×8 灰度块算平均绝对差（MAD），够像就直接复用上一帧的识别结果，不再推理。
+//!    去重只在同一槽位（同一父目录）内做，槽位切换时自然不成立。
+//! 3. 先切后识：Valorant 击杀条右对齐，且枪械图标始终位于「阵营色斜切分界线 x_split」
+//!    左侧。通过独立宽松色带定位 x_split、右对齐固定比例去右头像、黄边/自适应峰值回扫 +
+//!    只向左扩展的白字兜底链（中段列底色校验）+ 窄条件左头像边角修剪、纯白宽连通域剥离
+//!    枪械图标，拆出干净的 killer_crop 与 victim_crop 分别送入 OCR，保持原 TSV 协议与
+//!    --no-crop 逐字节兼容。
 
+use std::collections::VecDeque;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -35,17 +43,65 @@ const FEAT_STRIDE: u32 = 2;
 const GRAY_W: usize = 32;
 const GRAY_H: usize = 8;
 
+/// 右侧英雄头像左边缘距离画面右边缘的固定比例（基于 1440p 实测：110px / 50px = 2.20）。
+const RIGHT_AVATAR_OFFSET_RATIO: f64 = 2.20;
+/// 阵营色斜切分界线右侧的安全留白比例（跳过斜切角，避开左半边底色）。
+const CHEVRON_RIGHT_PAD_RATIO: f64 = 0.16;
+/// 判定为枪械/武器图标的纯白连通域最小宽度比例（相对槽位高度 H）。
+const GUN_MIN_WIDTH_RATIO: f64 = 0.65;
+
 fn usage() {
     eprintln!("用法:");
     eprintln!("  kfocr <图片> [<图片2> ...]");
-    eprintln!("  kfocr --list <文件>            # 每行一个图片路径");
-    eprintln!("  kfocr --marker <比例> --list <文件>  # 只算行首黄框占比，输出 M<TAB>百分比<TAB>路径（路径含 TAB 时只切前两段）");
-    eprintln!("  kfocr --models <目录> ...      # 指定模型目录（也可用环境变量 TACK_OCR_MODELS）");
-    eprintln!("  --no-prefilter / --no-dedup    # 关掉前置过滤 / 帧间去重（A/B 用）");
-    eprintln!("  --prefilter-min <比例>         # 击杀条底色占比低于它就算空槽，默认 0.06");
-    eprintln!("  --prefilter-yellow <比例>      # 行首金框兜底：有金框就不算空槽，默认 0.01");
-    eprintln!("  --dedup-max <比例>             # 帧间 MAD 上限（0,1），默认 0.012；关去重用 --no-dedup");
-    eprintln!("  --with-marker <比例>           # OCR 同趟顺手输出有文本帧的金框分值 M<TAB>百分比<TAB>路径");
+    eprintln!("  kfocr --list <文件>             # 每行一个图片路径");
+    eprintln!("  kfocr --marker <比例> --list <文件>  # 只算行首黄框占比，输出 M<TAB>百分比<TAB>路径 (路径含 TAB 时只切前两段)");
+    eprintln!("  kfocr --models <目录> ...       # 指定模型目录（也可用环境变量 TACK_OCR_MODELS）");
+    eprintln!("  --no-prefilter / --no-dedup     # 关掉前置过滤 / 帧间去重 (A/B 用)");
+    eprintln!("  --no-crop                       # 关掉击杀条先切后识预处理 (A/B 用)");
+    eprintln!("  --debug-crop <目录>             # 导出 killer/victim 裁剪图用于调试");
+    eprintln!("  --prefilter-min <比例>          # 击杀条底色占比低于它就算空槽，默认 0.06");
+    eprintln!("  --prefilter-yellow <比例>       # 行首金框兜底：有金框就不算空槽，默认 0.01");
+    eprintln!("  --dedup-max <比例>              # 帧间 MAD 上限 (0,1)，默认 0.012；关去重用 --no-dedup");
+    eprintln!("  --with-marker <比例>            # OCR 同趟顺手输出有文本帧的金框分值 M<TAB>百分比<TAB>路径");
+}
+
+// ---------- 前置过滤专用（保持 HEAD 严格语义，确保 --no-crop 逐字节一致） ----------
+
+#[inline]
+fn is_teal_strict(r: i32, g: i32, b: i32) -> bool {
+    g >= 130 && b >= 120 && r <= 130 && (g - r) >= 35 && (b - r) >= 20
+}
+
+#[inline]
+fn is_red_strict(r: i32, g: i32, b: i32) -> bool {
+    r >= 140 && g <= 100 && b <= 100 && (r - g) >= 50
+}
+
+#[inline]
+fn is_yellow(r: i32, g: i32, b: i32) -> bool {
+    r >= 185 && g >= 185 && b <= 165 && (r - b) >= 55 && (g - b) >= 55 && (r - g).abs() <= 35
+}
+
+// ---------- 先切后识专用（允许浅色/暖色游戏背景把半透明底色冲淡） ----------
+
+#[inline]
+fn is_teal_band(r: i32, g: i32, b: i32) -> bool {
+    // 暖亮背景下实测青绿底如 (143,160,136)、(136,152,121)：b-r 可略负(-15)，
+    // 但 g 始终显著高于 r，且 r 不高于 b 超过 25（可稳定排除黄框与暖色墙面）。
+    g >= 110 && b >= 95 && r <= 175 && (g - r) >= 12 && (r - b) <= 25
+}
+
+#[inline]
+fn is_red_band(r: i32, g: i32, b: i32) -> bool {
+    // 兼容原版深红与 Valorant 实测珊瑚红底色（如 [238, 103, 84]、[206, 100, 73]）
+    r >= 120 && g <= 135 && b <= 130 && (r - g) >= 30 && (r - b) >= 35
+}
+
+#[inline]
+fn is_bright_white(r: i32, g: i32, b: i32) -> bool {
+    let min_c = r.min(g).min(b);
+    let max_c = r.max(g).max(b);
+    min_c >= 185 && (max_c - min_c) <= 45
 }
 
 // 一行击杀条裁剪图里「行首淡黄像素」的占比（%）。
@@ -61,7 +117,7 @@ fn marker_score(img: &image::RgbaImage, fraction: f64, stride: u32) -> f64 {
             let p = img.get_pixel(px, py);
             let (r, g, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
             tot += 1;
-            if r >= 185 && g >= 185 && b <= 165 && (r - b) >= 55 && (g - b) >= 55 && (r - g).abs() <= 35 {
+            if is_yellow(r, g, b) {
                 hit += 1;
             }
         }
@@ -115,21 +171,522 @@ fn analyze(img: &image::RgbaImage) -> Feat {
             let p = img.get_pixel(px, py);
             let (r, g, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
             f.n += 1;
-            // 队伍色底：青绿（G/B 高、R 明显低）
-            if g >= 130 && b >= 120 && r <= 130 && (g - r) >= 35 && (b - r) >= 20 {
+            if is_teal_strict(r, g, b) {
                 f.teal += 1;
             }
-            // 敌方色底：红（R 高、G/B 低）
-            if r >= 140 && g <= 100 && b <= 100 && (r - g) >= 50 {
+            if is_red_strict(r, g, b) {
                 f.red += 1;
             }
-            // 行首金框（与 marker_score 同一套判据）
-            if r >= 185 && g >= 185 && b <= 165 && (r - b) >= 55 && (g - b) >= 55 && (r - g).abs() <= 35 {
+            if is_yellow(r, g, b) {
                 f.yellow += 1;
             }
         }
     }
     f
+}
+
+/// 先切后识的水平切分结果（坐标均在原槽位图坐标系内）。
+#[derive(Debug, Clone, Copy)]
+struct KillfeedCrops {
+    killer_x0: u32,
+    killer_x1: u32,
+    victim_x0: u32,
+    victim_x1: u32,
+    left_is_teal: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum CropFallback {
+    NoSplit,
+    NarrowWindow,
+}
+
+#[derive(Default)]
+struct CropStats {
+    hit: usize,
+    fb_no_split: usize,
+    fb_narrow: usize,
+    fb_ocr_err: usize,
+}
+
+impl CropStats {
+    fn fallback_total(&self) -> usize {
+        self.fb_no_split + self.fb_narrow + self.fb_ocr_err
+    }
+}
+
+/// 计算单列中段行（y0_cc..y1_cc，排除白字像素）的阵营底色占比。
+fn col_mid_team_ratio(
+    img: &image::RgbaImage,
+    x: usize,
+    y0_cc: usize,
+    y1_cc: usize,
+    left_is_teal: bool,
+) -> f64 {
+    let mut non_white = 0usize;
+    let mut hit = 0usize;
+    for y in y0_cc..y1_cc {
+        let p = img.get_pixel(x as u32, y as u32);
+        let (r, g, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
+        if is_bright_white(r, g, b) {
+            continue;
+        }
+        non_white += 1;
+        let ok = if left_is_teal {
+            is_teal_band(r, g, b)
+        } else {
+            is_red_band(r, g, b)
+        };
+        if ok {
+            hit += 1;
+        }
+    }
+    if non_white == 0 {
+        0.0
+    } else {
+        hit as f64 / non_white as f64
+    }
+}
+
+/// 对单槽位击杀条进行水平切分，分离出纯净的 killer 与 victim 文本区间。
+/// 若找不到明确的阵营色跳变点或切分窗口异常，返回 Err(CropFallback) 由上层回退整图识别。
+fn segment_killfeed(img: &image::RgbaImage) -> Result<KillfeedCrops, CropFallback> {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    if w < 120 || h < 20 {
+        return Err(CropFallback::NarrowWindow);
+    }
+
+    // 1. 仅采样上下背景带（避开中间白色文字与枪械），用宽松色带统计每列青绿与珊瑚红像素数
+    let b_top0 = (h * 8 / 100).max(2);
+    let b_top1 = (h * 28 / 100).max(b_top0 + 2);
+    let b_bot0 = h.saturating_sub(h * 28 / 100);
+    let b_bot1 = h.saturating_sub((h * 8 / 100).max(2));
+    let band_h = (b_top1 - b_top0) + b_bot1.saturating_sub(b_bot0);
+    if band_h == 0 {
+        return Err(CropFallback::NarrowWindow);
+    }
+
+    let mut col_teal = vec![0usize; w];
+    let mut col_red = vec![0usize; w];
+    for x in 0..w {
+        let mut t = 0usize;
+        let mut r_cnt = 0usize;
+        for y in (b_top0..b_top1).chain(b_bot0..b_bot1) {
+            let p = img.get_pixel(x as u32, y as u32);
+            let (r, g, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
+            if is_teal_band(r, g, b) {
+                t += 1;
+            }
+            if is_red_band(r, g, b) {
+                r_cnt += 1;
+            }
+        }
+        col_teal[x] = t;
+        col_red[x] = r_cnt;
+    }
+
+    // 2. 滑动窗口寻找青绿 ↔ 珊瑚红的锐利跳变点 x_split
+    let s: Vec<f64> = (0..w)
+        .map(|x| (col_red[x] as f64 - col_teal[x] as f64) / band_h as f64)
+        .collect();
+
+    let win = (h * 28 / 100).clamp(8, 20);
+    let mut best_split: Option<usize> = None;
+    let mut best_score = 0.0f64;
+
+    if w > win * 2 {
+        for x in win..(w - win) {
+            let left_mean: f64 = s[(x - win)..x].iter().sum::<f64>() / win as f64;
+            let right_mean: f64 = s[x..(x + win)].iter().sum::<f64>() / win as f64;
+            if left_mean * right_mean < 0.0 && left_mean.abs() > 0.30 && right_mean.abs() > 0.30 {
+                let score = left_mean.abs() + right_mean.abs();
+                if score > best_score {
+                    best_score = score;
+                    best_split = Some(x);
+                }
+            }
+        }
+    }
+
+    let x_split = best_split.ok_or(CropFallback::NoSplit)?;
+    let left_mean: f64 = s[(x_split - win)..x_split].iter().sum::<f64>() / win as f64;
+    let left_is_teal = left_mean < 0.0;
+    let left_mask = if left_is_teal { &col_teal } else { &col_red };
+
+    // 3. 右侧（被击杀者）区间：跳过斜切角，右侧按固定比例裁掉右头像（不受英雄配色干扰）
+    let right_avatar_off = (RIGHT_AVATAR_OFFSET_RATIO * h as f64).round() as usize;
+    let chevron_pad = (CHEVRON_RIGHT_PAD_RATIO * h as f64).round() as usize;
+    let victim_x0 = (x_split + chevron_pad).min(w.saturating_sub(1));
+    let victim_x1 = w.saturating_sub(right_avatar_off);
+    if victim_x1 <= victim_x0 + 12 {
+        return Err(CropFallback::NarrowWindow);
+    }
+
+    // 4. 左侧（击杀者）初步起点：本机黄框条取中间行最右侧黄边，非本机条用相对峰值沿阵营色回扫
+    let y_mid0 = (h * 16 / 100).max(4);
+    let y_mid1 = h.saturating_sub(y_mid0);
+    let y_edge = (h * 12 / 100).clamp(3, 8);
+
+    let mut top_bot_yellow_cols = 0usize;
+    let mut rightmost_mid_yellow: Option<usize> = None;
+    for x in 0..x_split {
+        let mut edge_y = 0usize;
+        for y in (0..y_edge).chain((h.saturating_sub(y_edge))..h) {
+            let p = img.get_pixel(x as u32, y as u32);
+            if is_yellow(p[0] as i32, p[1] as i32, p[2] as i32) {
+                edge_y += 1;
+            }
+        }
+        if edge_y >= 2 {
+            top_bot_yellow_cols += 1;
+        }
+        let mut mid_y = 0usize;
+        for y in y_mid0..y_mid1 {
+            let p = img.get_pixel(x as u32, y as u32);
+            if is_yellow(p[0] as i32, p[1] as i32, p[2] as i32) {
+                mid_y += 1;
+            }
+        }
+        if mid_y >= 4 {
+            rightmost_mid_yellow = Some(x);
+        }
+    }
+
+    let has_yellow_bar = top_bot_yellow_cols > (h * 80 / 100).max(20);
+    let left_pad = (h * 8 / 100).max(3);
+    let mut killer_x0 = if has_yellow_bar {
+        if let Some(rx) = rightmost_mid_yellow {
+            (rx + left_pad).min(x_split)
+        } else {
+            return Err(CropFallback::NarrowWindow);
+        }
+    } else {
+        let peak = (0..x_split).map(|x| left_mask[x]).max().unwrap_or(0);
+        let thresh = ((peak as f64) * 0.40).ceil().max(2.0) as usize;
+        let max_gap = (h * 50 / 100).clamp(15, 30);
+        let mut x = x_split;
+        let mut gap = 0usize;
+        let mut start = x_split;
+        while x > 0 {
+            x -= 1;
+            if left_mask[x] >= thresh {
+                start = x;
+                gap = 0;
+            } else {
+                gap += 1;
+                if gap > max_gap {
+                    break;
+                }
+            }
+        }
+        (start + left_pad).min(x_split)
+    };
+
+    // 5. 纯白高亮前景 8 连通域分析：
+    //    - 非本机条将搜索左界向左扩展上限 3×H，兼顾极端亮背景白字回拉与防越界
+    //    - 本机黄框条不越过黄边右边界，避免吞进头像
+    let min_allowed_x = killer_x0.saturating_sub(h * 3);
+    let search_x0 = if has_yellow_bar {
+        killer_x0
+    } else {
+        min_allowed_x
+    };
+    let y0_cc = (h * 10 / 100).max(3);
+    let y1_cc = h.saturating_sub(y0_cc);
+    let sh = y1_cc.saturating_sub(y0_cc);
+    let sw = x_split.saturating_sub(search_x0);
+    if sh == 0 || sw == 0 {
+        return Err(CropFallback::NarrowWindow);
+    }
+
+    let mut white = vec![false; sh * sw];
+    for yy in 0..sh {
+        let py = (y0_cc + yy) as u32;
+        for xx in 0..sw {
+            let px = (search_x0 + xx) as u32;
+            let p = img.get_pixel(px, py);
+            if is_bright_white(p[0] as i32, p[1] as i32, p[2] as i32) {
+                white[yy * sw + xx] = true;
+            }
+        }
+    }
+
+    // (abs_x0, abs_x1, abs_y0, abs_y1, area)
+    let mut comps: Vec<(usize, usize, usize, usize, usize)> = Vec::new();
+    let mut visited = vec![false; sh * sw];
+    let mut queue = VecDeque::new();
+
+    for yy in 0..sh {
+        for xx in 0..sw {
+            let idx = yy * sw + xx;
+            if !white[idx] || visited[idx] {
+                continue;
+            }
+            visited[idx] = true;
+            queue.clear();
+            queue.push_back((yy, xx));
+            let (mut min_x, mut max_x) = (xx, xx);
+            let (mut min_y, mut max_y) = (yy, yy);
+            let mut area = 0usize;
+
+            while let Some((cy, cx)) = queue.pop_front() {
+                area += 1;
+                if cx < min_x {
+                    min_x = cx;
+                }
+                if cx > max_x {
+                    max_x = cx;
+                }
+                if cy < min_y {
+                    min_y = cy;
+                }
+                if cy > max_y {
+                    max_y = cy;
+                }
+                for dy in -1isize..=1 {
+                    for dx in -1isize..=1 {
+                        if dy == 0 && dx == 0 {
+                            continue;
+                        }
+                        let ny = cy as isize + dy;
+                        let nx = cx as isize + dx;
+                        if ny >= 0 && ny < sh as isize && nx >= 0 && nx < sw as isize {
+                            let (ny, nx) = (ny as usize, nx as usize);
+                            let nidx = ny * sw + nx;
+                            if white[nidx] && !visited[nidx] {
+                                visited[nidx] = true;
+                                queue.push_back((ny, nx));
+                            }
+                        }
+                    }
+                }
+            }
+
+            if area >= 6 {
+                comps.push((
+                    search_x0 + min_x,
+                    search_x0 + max_x,
+                    y0_cc + min_y,
+                    y0_cc + max_y,
+                    area,
+                ));
+            }
+        }
+    }
+
+    // 定位枪械图标（宽度 >= 0.65×H 的纯白连通块，且靠近 x_split 区域）
+    let gun_min_w = (GUN_MIN_WIDTH_RATIO * h as f64).round() as usize;
+    let gun_search_min_x = killer_x0.saturating_sub(h);
+    let mut gun_left: Option<usize> = None;
+    for &(cx0, cx1, _, _, _) in &comps {
+        if (cx1 - cx0) >= gun_min_w && cx0 >= gun_search_min_x {
+            gun_left = Some(match gun_left {
+                Some(prev) => prev.min(cx0),
+                None => cx0,
+            });
+        }
+    }
+
+    let gun_pad = (h * 12 / 100).max(4);
+    let gl = gun_left.unwrap_or_else(|| x_split.saturating_sub((h * 30 / 100).max(10)));
+    let killer_x1 = gl.saturating_sub(gun_pad);
+
+    // 6. 非本机条白字兜底回拉（v2 语义：只向左扩、绝不右移切字）：
+    //    - 字符组件只按「白字几何」筛选（高度 ≤0.55×H、上下落在文字区、宽度小于枪械图标），
+    //      不再用邻接列的阵营底色否决：实测贴头像的那一段中段底色占比为 0%
+    //      （s0/0188 的 x=256..302），用颜色否决会把真字当头像挡掉，链条从第二个字起断开。
+    //    - 保留 max_char_gap = 0.45×H 与 3×H 扩展上限。
+    if !has_yellow_bar {
+        let max_char_h = (0.55 * h as f64).round() as usize;
+        let text_y_min = (0.14 * h as f64).round() as usize;
+        let text_y_max = (0.86 * h as f64).round() as usize;
+        let mut text_comps: Vec<(usize, usize)> = comps
+            .iter()
+            .filter(|&&(cx0, cx1, cy0, cy1, _)| {
+                cx0 >= min_allowed_x
+                    && cx1 < gl
+                    && (cx1 - cx0) < gun_min_w
+                    && (cy1 - cy0) <= max_char_h
+                    && cy0 >= text_y_min
+                    && cy1 <= text_y_max
+            })
+            .map(|&(cx0, cx1, _, _, _)| (cx0, cx1))
+            .collect();
+
+        // 按右边界降序（从右向左逐字串联）
+        text_comps.sort_by(|a, b| b.1.cmp(&a.1));
+
+        let first_max_gap = (0.95 * h as f64).round() as usize;
+        let max_char_gap = (0.45 * h as f64).round() as usize;
+        let mut chain_left = killer_x0;
+        let mut anchor_x = gl;
+        let mut started = false;
+
+        for (cx0, cx1) in text_comps {
+            if !started {
+                if anchor_x.saturating_sub(cx1) <= first_max_gap {
+                    started = true;
+                    chain_left = chain_left.min(cx0);
+                    anchor_x = anchor_x.min(cx0);
+                }
+            } else if anchor_x.saturating_sub(cx1) <= max_char_gap {
+                chain_left = chain_left.min(cx0);
+                anchor_x = anchor_x.min(cx0);
+            }
+        }
+
+        // 只允许向左扩，不允许右移收紧
+        if started && chain_left < killer_x0 {
+            killer_x0 = chain_left.saturating_sub(left_pad);
+        }
+
+        // 7. 窄条件收口（针对基准 killer_x0 本身已落进左头像的少数帧，如 s1/0029）：
+        //    同时满足以下 3 个严格条件才把 killer_x0 右移到纯净阵营底色起点 x_clean：
+        //    (a) 当前左边缘 1.2×H 区间内的平均中段阵营底色占比 < 30%（说明左边缘压在头像上）
+        //    (b) 在该窗口右侧存在连续 3 列中段阵营底色 >= 60% 的起点 x_clean
+        //    (c) x_clean 附近存在明显的「空白隔离带」（>= 0.22×H 无白字），
+        //        彻底避免把字距仅 3-4px 的中文名（如只对你动真心）误裁。
+        if killer_x1 > killer_x0 + 20 {
+            let probe_end = (killer_x0 + (1.2 * h as f64).round() as usize).min(killer_x1);
+            if probe_end > killer_x0 + 4 {
+                let mut sum_ratio = 0.0f64;
+                for x in killer_x0..probe_end {
+                    sum_ratio += col_mid_team_ratio(img, x, y0_cc, y1_cc, left_is_teal);
+                }
+                let left_edge_ratio = sum_ratio / (probe_end - killer_x0) as f64;
+                if left_edge_ratio < 0.30 {
+                    // 找右侧第一处连续 3 列中段阵营底色 >= 60% 的列
+                    let mut x_clean: Option<usize> = None;
+                    let mut streak = 0usize;
+                    for x in killer_x0..killer_x1 {
+                        if col_mid_team_ratio(img, x, y0_cc, y1_cc, left_is_teal) >= 0.60 {
+                            streak += 1;
+                            if streak >= 3 {
+                                x_clean = Some(x - 2);
+                                break;
+                            }
+                        } else {
+                            streak = 0;
+                        }
+                    }
+                    if let Some(xc) = x_clean {
+                        if xc > killer_x0 && xc + 16 < killer_x1 {
+                            // 确认 xc 处不是紧挨着的汉字（要求 xc 附近有 >= 0.22×H 的纯无白像素列）
+                            let min_gap_cols = (0.22 * h as f64).round() as usize;
+                            let check_l = xc.saturating_sub(min_gap_cols);
+                            let check_r = (xc + min_gap_cols).min(killer_x1);
+                            let mut max_empty_run = 0usize;
+                            let mut cur_run = 0usize;
+                            for x in check_l..check_r {
+                                let mut has_w = false;
+                                for y in y0_cc..y1_cc {
+                                    let p = img.get_pixel(x as u32, y as u32);
+                                    if is_bright_white(p[0] as i32, p[1] as i32, p[2] as i32) {
+                                        has_w = true;
+                                        break;
+                                    }
+                                }
+                                if !has_w {
+                                    cur_run += 1;
+                                    if cur_run > max_empty_run {
+                                        max_empty_run = cur_run;
+                                    }
+                                } else {
+                                    cur_run = 0;
+                                }
+                            }
+                            if max_empty_run >= min_gap_cols {
+                                killer_x0 = xc;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if killer_x1 <= killer_x0 + 12 {
+        return Err(CropFallback::NarrowWindow);
+    }
+
+    Ok(KillfeedCrops {
+        killer_x0: killer_x0 as u32,
+        killer_x1: killer_x1 as u32,
+        victim_x0: victim_x0 as u32,
+        victim_x1: victim_x1 as u32,
+        left_is_teal,
+    })
+}
+
+/// 从原槽位图裁剪 [x0, x1) 并在四周填充纯色背景留白，方便 det+rec 稳定检框与识别。
+fn extract_padded_crop(
+    img: &image::RgbaImage,
+    x0: u32,
+    x1: u32,
+    pad_x: u32,
+    pad_y: u32,
+    fill_rgb: [u8; 3],
+) -> image::RgbaImage {
+    let cw = x1.saturating_sub(x0);
+    let ch = img.height();
+    let mut out = image::RgbaImage::from_pixel(
+        cw + pad_x * 2,
+        ch + pad_y * 2,
+        image::Rgba([fill_rgb[0], fill_rgb[1], fill_rgb[2], 255]),
+    );
+    for y in 0..ch {
+        for x in 0..cw {
+            out.put_pixel(x + pad_x, y + pad_y, *img.get_pixel(x0 + x, y));
+        }
+    }
+    out
+}
+
+fn rgba_to_bgra(img: &image::RgbaImage) -> Vec<u8> {
+    let mut bgra = img.as_raw().clone();
+    for px in bgra.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    bgra
+}
+
+fn recognize_crop_text(
+    eng: &tack_ocr::Engine,
+    crop: &image::RgbaImage,
+) -> Result<(String, f32), String> {
+    let bgra = rgba_to_bgra(crop);
+    let res = eng
+        .recognize_bgra(&bgra, crop.width(), crop.height())
+        .map_err(|e| format!("{e}"))?;
+    if res.lines.is_empty() {
+        return Ok((String::new(), 0.0));
+    }
+    // 同一侧纯文本通常只有 1 行；若被拆成多块，按 x0 从左到右拼接
+    let mut parts: Vec<(f32, &str, f32)> = res
+        .lines
+        .iter()
+        .map(|l| {
+            let mut min_x = f32::MAX;
+            for q in &l.quads {
+                for p in q {
+                    min_x = min_x.min(p[0]);
+                }
+            }
+            (min_x, l.text.trim(), l.score)
+        })
+        .filter(|(_, t, _)| !t.is_empty())
+        .collect();
+    parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if parts.is_empty() {
+        return Ok((String::new(), 0.0));
+    }
+    let text = parts
+        .iter()
+        .map(|(_, t, _)| *t)
+        .collect::<Vec<_>>()
+        .join("");
+    let avg_score = parts.iter().map(|(_, _, s)| *s).sum::<f32>() / parts.len() as f32;
+    Ok((text, avg_score))
 }
 
 /// 把图像降采样成 GRAY_W×GRAY_H 的灰度块，用于帧间平均绝对差（MAD）。
@@ -156,7 +713,7 @@ fn gray_blocks(img: &image::RgbaImage) -> Vec<f32> {
         .collect()
 }
 
-/// 两个灰度块的平均绝对差（0–1）；长度不一致视为「完全不像」（INFINITY 而不是 1.0，
+/// 两个灰度块的平均绝对差（0-1）；长度不一致视为「完全不像」（INFINITY 而不是 1.0，
 /// 否则 --dedup-max 1.0 会把「不可比」也当成「相同」直接复用上一帧）。
 fn mad(a: &[f32], b: &[f32]) -> f32 {
     if a.len() != b.len() || a.is_empty() {
@@ -185,11 +742,13 @@ fn main() {
     let mut images: Vec<PathBuf> = Vec::new();
     let mut models: Option<PathBuf> = None;
     let mut list: Option<PathBuf> = None;
+    let mut debug_crop: Option<PathBuf> = None;
     let mut quiet = false;
     let mut marker: Option<f64> = None;
     let mut with_marker: Option<f64> = None;
     let mut prefilter = true;
     let mut dedup = true;
+    let mut crop_mode = true;
     let mut prefilter_min = 0.06f64;
     let mut prefilter_yellow = 0.01f64;
     let mut dedup_max = 0.012f64;
@@ -199,17 +758,25 @@ fn main() {
             "--quiet" | "-q" => quiet = true,
             "--no-prefilter" => prefilter = false,
             "--no-dedup" => dedup = false,
+            "--no-crop" => crop_mode = false,
+            "--debug-crop" => {
+                debug_crop = args.next().map(PathBuf::from);
+                if debug_crop.is_none() {
+                    eprintln!("--debug-crop 缺少目录参数");
+                    std::process::exit(2);
+                }
+            }
             "--prefilter-min" => match args.next().and_then(|s| s.parse::<f64>().ok()) {
                 Some(x) if (0.0..=1.0).contains(&x) => prefilter_min = x,
                 _ => {
-                    eprintln!("--prefilter-min 需要 0–1 的比例");
+                    eprintln!("--prefilter-min 需要 0-1 的比例");
                     std::process::exit(2);
                 }
             },
             "--prefilter-yellow" => match args.next().and_then(|s| s.parse::<f64>().ok()) {
                 Some(x) if (0.0..=1.0).contains(&x) => prefilter_yellow = x,
                 _ => {
-                    eprintln!("--prefilter-yellow 需要 0–1 的比例");
+                    eprintln!("--prefilter-yellow 需要 0-1 的比例");
                     std::process::exit(2);
                 }
             },
@@ -264,6 +831,13 @@ fn main() {
         }
     }
 
+    if let Some(ref d) = debug_crop {
+        if let Err(e) = std::fs::create_dir_all(d) {
+            eprintln!("创建 --debug-crop 目录失败 {}: {e}", d.display());
+            std::process::exit(2);
+        }
+    }
+
     if let Some(l) = list {
         let bytes = match std::fs::read(&l) {
             Ok(b) => b,
@@ -276,7 +850,7 @@ fn main() {
         // 空串并静默丢光所有帧（最后只打印用法）。这里认 BOM 并给出明确错误。
         if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
             eprintln!(
-                "列表是 UTF-16 编码，kfocr 只认 UTF-8: {}（PowerShell 用 Set-Content -Encoding utf8）",
+                "列表是 UTF-16 编码，kfocr 只认 UTF-8: {} (PowerShell 用 Set-Content -Encoding utf8) ",
                 l.display()
             );
             std::process::exit(2);
@@ -313,7 +887,7 @@ fn main() {
 
     // 参数互斥：两者不能同时使用
     if marker.is_some() && with_marker.is_some() {
-        eprintln!("--marker 与 --with-marker 不能同时使用（前者只算金框，后者在 OCR 同趟顺手算）");
+        eprintln!("--marker 与 --with-marker 不能同时使用 (前者只算金框，后者在 OCR 同趟顺手算) ");
         std::process::exit(2);
     }
 
@@ -344,22 +918,22 @@ fn main() {
         })
         .unwrap_or_else(|| {
             eprintln!("找不到 OCR 模型目录：请用 --models <目录> 指定，或设置环境变量 TACK_OCR_MODELS。");
-            eprintln!("  目录里需要 det.rten / rec.rten / ppocrv6_dict.txt（PP-OCRv6 Small，Apache-2.0）。");
+            eprintln!("  目录里需要 det.rten / rec.rten / ppocrv6_dict.txt (PP-OCRv6 Small, Apache-2.0)。");
             std::process::exit(2);
         });
 
     if !models.is_dir() {
-        eprintln!("OCR 模型目录不存在: {}", models.display());
+        eprintln!("OCR 模型目录不存在：{}", models.display());
         std::process::exit(2);
     }
 
-    // is_dir() 只证明目录在。懒加载下，如果整块都是空槽，Engine::load 一次都不会被调用：
-    // 模型缺件时进程会正常 exit 0、一行输出都没有，上游只会报「无法自动判定本机 ID」，
+    // is_dir() 只证明目录存在。懒加载下，如果整块都是空槽，Engine::load 一次都不会被调用：
+    // 模型缺文件时进程会正常 exit 0、一行输出都没有，上游只会报「无法自动判定本机 ID」，
     // 把「模型缺文件」这个真因完全盖住。这里只做 is_file() 预检，mmap/反序列化仍然懒加载。
     for name in ["det.rten", "rec.rten", "ppocrv6_dict.txt"] {
         let path = models.join(name);
         if !path.is_file() {
-            eprintln!("OCR 模型缺失: {}", path.display());
+            eprintln!("OCR 模型缺失：{}", path.display());
             std::process::exit(2);
         }
     }
@@ -374,11 +948,12 @@ fn main() {
     let mut skipped_empty = 0usize;
     let mut skipped_dup = 0usize;
     let mut recognized = 0usize;
+    let mut crop_stats = CropStats::default();
     let mut failed = 0usize;
     let mut cache: Option<FrameCache> = None;
 
     let t_all = Instant::now();
-    for img_path in &images {
+    for (img_idx, img_path) in images.iter().enumerate() {
         if batch {
             // 分组标记，脚本按它切分每张图的结果
             let _ = writeln!(out, "F\t{}", img_path.display());
@@ -420,7 +995,7 @@ fn main() {
             }
         }
 
-        // ② 前置过滤：屏幕上根本没有击杀条就不必推理。
+        // ② 前置过滤：屏幕上根本没有击杀条就不必推理（使用与 HEAD 一致的严格阈值）。
         let feat = analyze(&rgba);
         if prefilter && feat.is_empty(prefilter_min, prefilter_yellow) {
             skipped_empty += 1;
@@ -429,10 +1004,6 @@ fn main() {
         }
 
         let frame_marker = with_marker.map(|frac| marker_score(&rgba, frac, 3));
-        let mut bgra = rgba.into_raw();
-        for px in bgra.chunks_exact_mut(4) {
-            px.swap(0, 2);
-        }
 
         let eng = engine.get_or_insert_with(|| {
             let t0 = Instant::now();
@@ -456,44 +1027,122 @@ fn main() {
         });
 
         let t1 = Instant::now();
-        let res = match eng.recognize_bgra(&bgra, w, h) {
-            Ok(r) => r,
-            Err(e) => {
-                failed += 1;
-                eprintln!("[skip] {}: {e}", img_path.display());
-                continue;
+        let mut lines: Vec<String> = Vec::new();
+        let mut used_crop = false;
+
+        // ③ 先切后识：成功定位左右文本区时，分别识别 killer 与 victim 并合并输出；
+        //    若无法定位（如自杀/爆能器同色条），自动回退整图识别。
+        if crop_mode {
+            match segment_killfeed(&rgba) {
+                Ok(crops) => {
+                    let teal_bg = [95u8, 175u8, 162u8];
+                    let red_bg = [225u8, 102u8, 82u8];
+                    let (k_bg, v_bg) = if crops.left_is_teal {
+                        (teal_bg, red_bg)
+                    } else {
+                        (red_bg, teal_bg)
+                    };
+                    let pad_x = (h / 5).clamp(6, 14);
+                    let pad_y = (h / 8).clamp(4, 10);
+
+                    let k_img = extract_padded_crop(&rgba, crops.killer_x0, crops.killer_x1, pad_x, pad_y, k_bg);
+                    let v_img = extract_padded_crop(&rgba, crops.victim_x0, crops.victim_x1, pad_x, pad_y, v_bg);
+
+                    if let Some(ref d) = debug_crop {
+                        let stem = img_path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("frame");
+                        let _ = k_img.save(d.join(format!("{img_idx:04}_{stem}_killer.png")));
+                        let _ = v_img.save(d.join(format!("{img_idx:04}_{stem}_victim.png")));
+                    }
+
+                    match (
+                        recognize_crop_text(eng, &k_img),
+                        recognize_crop_text(eng, &v_img),
+                    ) {
+                        (Ok((k_txt, k_sc)), Ok((v_txt, v_sc))) => {
+                            used_crop = true;
+                            crop_stats.hit += 1;
+                            let combined = match (k_txt.is_empty(), v_txt.is_empty()) {
+                                (false, false) => format!("{k_txt} {v_txt}"),
+                                (false, true) => k_txt,
+                                (true, false) => v_txt,
+                                (true, true) => String::new(),
+                            };
+                            if !combined.is_empty() {
+                                let score = if k_sc > 0.0 && v_sc > 0.0 {
+                                    (k_sc + v_sc) * 0.5
+                                } else {
+                                    k_sc.max(v_sc)
+                                };
+                                let row = format!(
+                                    "0\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.3}\t{}",
+                                    0.0f32,
+                                    h as f32,
+                                    crops.killer_x0 as f32,
+                                    crops.victim_x1 as f32,
+                                    score,
+                                    combined
+                                );
+                                let _ = writeln!(out, "{row}");
+                                lines.push(row);
+                            }
+                        }
+                        (Err(e), _) | (_, Err(e)) => {
+                            crop_stats.fb_ocr_err += 1;
+                            eprintln!("[warn] 先切后识失败，回退整图 {}: {e}", img_path.display());
+                        }
+                    }
+                }
+                Err(CropFallback::NoSplit) => crop_stats.fb_no_split += 1,
+                Err(CropFallback::NarrowWindow) => crop_stats.fb_narrow += 1,
             }
-        };
+        }
+
+        if !used_crop {
+            let bgra = rgba_to_bgra(&rgba);
+            let res = match eng.recognize_bgra(&bgra, w, h) {
+                Ok(r) => r,
+                Err(e) => {
+                    failed += 1;
+                    eprintln!("[skip] {}: {e}", img_path.display());
+                    continue;
+                }
+            };
+            for (i, line) in res.lines.iter().enumerate() {
+                let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                for q in &line.quads {
+                    for p in q {
+                        x0 = x0.min(p[0]);
+                        y0 = y0.min(p[1]);
+                        x1 = x1.max(p[0]);
+                        y1 = y1.max(p[1]);
+                    }
+                }
+                // TSV：i \t y0 \t y1 \t x0 \t x1 \t score \t text
+                let row = format!(
+                    "{i}\t{y0:.1}\t{y1:.1}\t{x0:.1}\t{x1:.1}\t{:.3}\t{}",
+                    line.score, line.text
+                );
+                let _ = writeln!(out, "{row}");
+                lines.push(row);
+            }
+        }
+
         if !quiet {
             eprintln!(
-                "[ocr] {:.0}ms  lines={}  {}x{}  {}",
+                "[ocr] {:.0}ms  mode={}  lines={}  {}x{}  {}",
                 t1.elapsed().as_secs_f64() * 1e3,
-                res.lines.len(),
+                if used_crop { "crop" } else { "full" },
+                lines.len(),
                 w,
                 h,
                 img_path.display()
             );
         }
         recognized += 1;
-        let mut lines = Vec::with_capacity(res.lines.len());
-        for (i, line) in res.lines.iter().enumerate() {
-            let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-            for q in &line.quads {
-                for p in q {
-                    x0 = x0.min(p[0]);
-                    y0 = y0.min(p[1]);
-                    x1 = x1.max(p[0]);
-                    y1 = y1.max(p[1]);
-                }
-            }
-            // TSV：i \t y0 \t y1 \t x0 \t x1 \t score \t text
-            let row = format!(
-                "{i}\t{y0:.1}\t{y1:.1}\t{x0:.1}\t{x1:.1}\t{:.3}\t{}",
-                line.score, line.text
-            );
-            let _ = writeln!(out, "{row}");
-            lines.push(row);
-        }
+
         if !lines.is_empty() {
             if let Some(sc) = frame_marker {
                 let _ = writeln!(out, "M\t{sc:.3}\t{}", img_path.display());
@@ -513,7 +1162,7 @@ fn main() {
                 el * 1e3 / images.len() as f64
             );
         }
-        // 过滤统计不受 --quiet 影响：它是「省了多少推理」的唯一说明，脚本要把它透出去
+        // 过滤统计不受 --quiet 影响：格式与 scripts/highlight.mjs 正则严格对齐
         if skipped_empty > 0 || skipped_dup > 0 {
             eprintln!(
                 "[filter] 推理 {} 张  跳过 {} 张（空槽 {} / 帧间重复 {}）  均值 {:.1}ms/张（按全量算）",
@@ -524,10 +1173,19 @@ fn main() {
                 el * 1e3 / images.len() as f64
             );
         }
+        if crop_mode && recognized > 0 {
+            eprintln!(
+                "[crop] 命中 {} 回退 {}（无跳变 {} / 窗口过窄 {} / 异常 {}）",
+                crop_stats.hit,
+                crop_stats.fallback_total(),
+                crop_stats.fb_no_split,
+                crop_stats.fb_narrow,
+                crop_stats.fb_ocr_err
+            );
+        }
         // 读取/识别失败既不算「推理」也不算「跳过」：单独报一行，别让三个数加起来对不上总数
         if failed > 0 {
             eprintln!("[filter] 读取/识别失败 {} 张", failed);
         }
     }
 }
-
