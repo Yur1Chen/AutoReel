@@ -373,6 +373,16 @@ impl Engine {
     }
 
     pub fn recognize_bgra(&self, bgra: &[u8], w: u32, h: u32) -> Result<OcrOutput, OcrError> {
+        self.recognize_bgra_with_upscale(bgra, w, h, None)
+    }
+
+    pub fn recognize_bgra_with_upscale(
+        &self,
+        bgra: &[u8],
+        w: u32,
+        h: u32,
+        upscale: Option<u32>,
+    ) -> Result<OcrOutput, OcrError> {
         if w == 0 || h == 0 {
             return Err(OcrError::EmptySize);
         }
@@ -387,7 +397,12 @@ impl Engine {
         let (orig_w, orig_h) = (w, h);
         // 小图 N× 上采样：细笔画/小字在 rec 归一化前先放大（§7.2 实验）。
         // 超限不动（4K 大图内存/耗时保护）；`TACK_OCR_UPSCALE=0` 关闭。
-        let factor = upscale_factor();
+        let factor = match upscale {
+            Some(0) => 0,
+            Some(f) if (2..=4).contains(&f) => f,
+            Some(_) => return Err(OcrError::BadImageSize),
+            None => upscale_factor(),
+        };
         let up = factor >= 2 && w.max(h) <= UPSCALE_MAX_SIDE && (w as u64) * (h as u64) <= UPSCALE_MAX_PIXELS;
         let up_start = Instant::now();
         let up_buf = if up {
@@ -401,7 +416,9 @@ impl Engine {
             0.0
         };
         let (bgra, w, h) = if up {
-            (up_buf.as_slice(), w * factor, h * factor)
+            let uw = w.checked_mul(factor).ok_or(OcrError::BadImageSize)?;
+            let uh = h.checked_mul(factor).ok_or(OcrError::BadImageSize)?;
+            (up_buf.as_slice(), uw, uh)
         } else {
             (bgra, w, h)
         };
@@ -2499,5 +2516,20 @@ mod tests {
         }
         let out = engine.recognize_bgra(&bgra, w, h).expect("recognize");
         assert_eq!(out.line_count(), 0);
+    }
+
+    #[test]
+    fn upscale_validation_rejects_out_of_range_values() {
+        let valid = |u: Option<u32>| match u {
+            Some(0) => Ok(0u32),
+            Some(f) if (2..=4).contains(&f) => Ok(f),
+            Some(_) => Err(OcrError::BadImageSize),
+            None => Ok(upscale_factor()),
+        };
+        assert_eq!(valid(Some(0)).unwrap(), 0);
+        assert_eq!(valid(Some(2)).unwrap(), 2);
+        assert_eq!(valid(Some(4)).unwrap(), 4);
+        assert!(matches!(valid(Some(1)), Err(OcrError::BadImageSize)));
+        assert!(matches!(valid(Some(9)), Err(OcrError::BadImageSize)));
     }
 }

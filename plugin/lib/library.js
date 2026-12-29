@@ -15,7 +15,7 @@
  */
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { readdir, readFile, open, rm, stat } from 'node:fs/promises'
+import { readdir, readFile, open, rename, rm, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -27,7 +27,28 @@ const VIDEO_EXT = new Set(['.mp4', '.m4v'])
 /** tier → 徽章文案（与引擎 kills.json 的 tier 值对应）。 */
 export const TIER_LABEL = { ace: 'ACE · 5K+', '4k': '4K', '3k': '3K', '2k': '2K' }
 
+const MAX_PROBE_CACHE = 500
 const probeCache = new Map()
+const posterInFlight = new Map()
+
+function cacheGet (key) {
+  if (!probeCache.has(key)) return undefined
+  const value = probeCache.get(key)
+  // 刷新 LRU 顺序
+  probeCache.delete(key)
+  probeCache.set(key, value)
+  return value
+}
+
+function cacheSet (key, value) {
+  if (probeCache.has(key)) probeCache.delete(key)
+  probeCache.set(key, value)
+  while (probeCache.size > MAX_PROBE_CACHE) {
+    const oldest = probeCache.keys().next().value
+    if (oldest === undefined) break
+    probeCache.delete(oldest)
+  }
+}
 
 /**
  * 跑一个外部命令并拿 stdout。
@@ -79,7 +100,8 @@ async function probeVideo (file, ffprobe) {
     return null
   }
   const key = `${file}|${info.size}|${info.mtimeMs}`
-  if (probeCache.has(key)) return probeCache.get(key)
+  const cached = cacheGet(key)
+  if (cached !== undefined) return cached
   let result = null
   try {
     const out = await run(ffprobe, [
@@ -101,10 +123,11 @@ async function probeVideo (file, ffprobe) {
       bytes: info.size,
       mtimeMs: info.mtimeMs
     }
+    cacheSet(key, result)
   } catch {
+    // 探测失败不写入缓存，避免瞬时超时/忙碌污染后续请求
     result = { duration: 0, width: 0, height: 0, fps: 0, bytes: info.size, mtimeMs: info.mtimeMs }
   }
-  probeCache.set(key, result)
   return result
 }
 
@@ -115,16 +138,26 @@ async function probeVideo (file, ffprobe) {
 async function ensurePoster (dir, reelPath, duration, ffmpeg) {
   const target = path.join(dir, POSTER)
   if (existsSync(target)) return true
-  const at = Math.max(0.3, Math.min(3.4, (duration || 8) * 0.45))
-  try {
-    await run(ffmpeg, [
-      '-y', '-v', 'error', '-ss', String(at), '-i', reelPath,
-      '-frames:v', '1', '-vf', 'scale=960:-2', '-q:v', '5', target
-    ], 30000)
-    return existsSync(target)
-  } catch {
-    return false
-  }
+  if (posterInFlight.has(target)) return await posterInFlight.get(target)
+  const task = (async () => {
+    const tmpTarget = path.join(dir, `.poster.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp.jpg`)
+    const at = Math.max(0.3, Math.min(3.4, (duration || 8) * 0.45))
+    try {
+      await run(ffmpeg, [
+        '-y', '-v', 'error', '-ss', String(at), '-i', reelPath,
+        '-frames:v', '1', '-vf', 'scale=960:-2', '-q:v', '5', tmpTarget
+      ], 30000)
+      await rename(tmpTarget, target)
+      return existsSync(target)
+    } catch {
+      await rm(tmpTarget, { force: true }).catch(() => {})
+      return existsSync(target)
+    } finally {
+      posterInFlight.delete(target)
+    }
+  })()
+  posterInFlight.set(target, task)
+  return await task
 }
 
 /** 变体标签：`highlight_reel_ACE.mp4` → `ACE`；`_修正版` → `修正版`；主成片 → 空串。 */
@@ -153,21 +186,25 @@ export async function buildLibrary (outputDir, tools = {}) {
     return []
   }
 
+  const rawConc = Math.floor(Number(tools.concurrency))
+  const concurrency = Number.isFinite(rawConc) && rawConc >= 1 ? Math.min(4, rawConc) : 4
+  let nextIdx = 0
   const items = []
-  for (const dir of dirs) {
-    if (dir.name.startsWith('.') || dir.name === '_parity') continue
+  const scanDir = async (dir) => {
+    if (dir.name.startsWith('.') || dir.name === '_parity') return []
     const full = path.join(outputDir, dir.name)
     let files = []
     try {
       files = (await readdir(full)).filter((n) => VIDEO_EXT.has(path.extname(n).toLowerCase()))
     } catch {
-      continue
+      return []
     }
-    if (files.length === 0) continue
+    if (files.length === 0) return []
 
     const sidecar = await readJson(path.join(full, SIDECAR))
     // 同一目录的若干变体共用一张封面
     const firstReel = path.join(full, files.find((n) => n === REEL_NAME) ?? files[0])
+    const localItems = []
 
     for (const name of files.sort()) {
       const file = path.join(full, name)
@@ -212,8 +249,12 @@ export async function buildLibrary (outputDir, tools = {}) {
       const height = probe.height
       const fps = probe.fps
       const hasPoster = await ensurePoster(full, owned ? file : firstReel, duration, ffmpeg)
+      let posterMtime = null
+      if (hasPoster) {
+        try { posterMtime = (await stat(path.join(full, POSTER))).mtimeMs } catch { posterMtime = probe.mtimeMs }
+      }
 
-      items.push({
+      localItems.push({
         id: `${dir.name}/${base}`,
         stem: dir.name,
         variant,
@@ -245,12 +286,24 @@ export async function buildLibrary (outputDir, tools = {}) {
           }))
           : [],
         segmentList: owned?.segments ?? [],
-        posterFile: hasPoster ? POSTER : null
+        posterFile: hasPoster ? POSTER : null,
+        posterMtime
       })
     }
+    return localItems
   }
 
-  items.sort((a, b) => b.mtime - a.mtime)
+  const workers = Array.from({ length: Math.min(concurrency, dirs.length || 1) }, async () => {
+    for (;;) {
+      const idx = nextIdx++
+      if (idx >= dirs.length) return
+      const localItems = await scanDir(dirs[idx])
+      for (const item of localItems) items.push(item)
+    }
+  })
+  await Promise.all(workers)
+
+  items.sort((a, b) => (b.mtime - a.mtime) || a.id.localeCompare(b.id))
   return items
 }
 

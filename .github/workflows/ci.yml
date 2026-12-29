@@ -22,6 +22,8 @@ jobs:
         run: node scripts/test-host.mjs
       - name: test-client
         run: node scripts/test-client.mjs
+      - name: test-plugin
+        run: node scripts/test-plugin.mjs
 
   kfocr-build:
     name: 构建 kfocr（证明源码可构建）
@@ -32,6 +34,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: kfocr
+      - name: cargo test (kfocr)
+        run: cargo test --manifest-path kfocr/Cargo.toml
+      - name: cargo test (tack-ocr)
+        run: cargo test --manifest-path kfocr/Cargo.toml -p tack-ocr
       - name: cargo build --release
         run: cargo build --release --manifest-path kfocr/Cargo.toml
       - uses: actions/upload-artifact@v4

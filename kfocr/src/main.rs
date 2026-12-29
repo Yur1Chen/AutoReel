@@ -58,6 +58,8 @@ fn usage() {
     eprintln!("  kfocr --models <目录> ...       # 指定模型目录（也可用环境变量 TACK_OCR_MODELS）");
     eprintln!("  --no-prefilter / --no-dedup     # 关掉前置过滤 / 帧间去重 (A/B 用)");
     eprintln!("  --no-crop                       # 关掉击杀条先切后识预处理 (A/B 用)");
+    eprintln!("  --structured                    # 先切后识命中时追加 S<TAB>team<TAB>yellow_border<TAB>killer<TAB>victim");
+    eprintln!("  --upscale <0|2|3|4>             # 识别前上采样倍率（先切后识默认 2，--no-crop 默认按环境变量/3）");
     eprintln!("  --debug-crop <目录>             # 导出 killer/victim 裁剪图用于调试");
     eprintln!("  --prefilter-min <比例>          # 击杀条底色占比低于它就算空槽，默认 0.06");
     eprintln!("  --prefilter-yellow <比例>       # 行首金框兜底：有金框就不算空槽，默认 0.01");
@@ -193,6 +195,7 @@ struct KillfeedCrops {
     victim_x0: u32,
     victim_x1: u32,
     left_is_teal: bool,
+    self_yellow_border: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -328,17 +331,28 @@ fn segment_killfeed(img: &image::RgbaImage) -> Result<KillfeedCrops, CropFallbac
     let y_edge = (h * 12 / 100).clamp(3, 8);
 
     let mut top_bot_yellow_cols = 0usize;
+    let mut both_edge_yellow = vec![false; x_split];
     let mut rightmost_mid_yellow: Option<usize> = None;
     for x in 0..x_split {
-        let mut edge_y = 0usize;
-        for y in (0..y_edge).chain((h.saturating_sub(y_edge))..h) {
+        let mut top_y = 0usize;
+        let mut bot_y = 0usize;
+        for y in 0..y_edge {
             let p = img.get_pixel(x as u32, y as u32);
             if is_yellow(p[0] as i32, p[1] as i32, p[2] as i32) {
-                edge_y += 1;
+                top_y += 1;
             }
         }
-        if edge_y >= 2 {
+        for y in (h.saturating_sub(y_edge))..h {
+            let p = img.get_pixel(x as u32, y as u32);
+            if is_yellow(p[0] as i32, p[1] as i32, p[2] as i32) {
+                bot_y += 1;
+            }
+        }
+        if top_y + bot_y >= 2 {
             top_bot_yellow_cols += 1;
+        }
+        if top_y >= 1 && bot_y >= 1 {
+            both_edge_yellow[x] = true;
         }
         let mut mid_y = 0usize;
         for y in y_mid0..y_mid1 {
@@ -352,14 +366,17 @@ fn segment_killfeed(img: &image::RgbaImage) -> Result<KillfeedCrops, CropFallbac
         }
     }
 
-    let has_yellow_bar = top_bot_yellow_cols > (h * 80 / 100).max(20);
+    let has_yellow_bar = top_bot_yellow_cols > (h * 80 / 100).max(20) && rightmost_mid_yellow.is_some();
+    // 严格本机金框判据：左侧须为我方阵营色、存在竖向黄框边，且其左侧头像框区间内
+    // 上下边缘同时命中黄框。免疫敌方金发头像（如 BUG #4 Ed1son）和分散暖色背景噪点。
+    let avatar_both_edge_cols = rightmost_mid_yellow.map_or(0, |rx| {
+        let x0 = rx.saturating_sub((h as f64 * 2.2).round() as usize);
+        (x0..=rx).filter(|&x| both_edge_yellow[x]).count()
+    });
+    let self_yellow_border = left_is_teal && avatar_both_edge_cols > (h * 45 / 100).max(12);
     let left_pad = (h * 8 / 100).max(3);
     let mut killer_x0 = if has_yellow_bar {
-        if let Some(rx) = rightmost_mid_yellow {
-            (rx + left_pad).min(x_split)
-        } else {
-            return Err(CropFallback::NarrowWindow);
-        }
+        (rightmost_mid_yellow.unwrap() + left_pad).min(x_split)
     } else {
         let peak = (0..x_split).map(|x| left_mask[x]).max().unwrap_or(0);
         let thresh = ((peak as f64) * 0.40).ceil().max(2.0) as usize;
@@ -615,6 +632,7 @@ fn segment_killfeed(img: &image::RgbaImage) -> Result<KillfeedCrops, CropFallbac
         victim_x0: victim_x0 as u32,
         victim_x1: victim_x1 as u32,
         left_is_teal,
+        self_yellow_border,
     })
 }
 
@@ -650,13 +668,25 @@ fn rgba_to_bgra(img: &image::RgbaImage) -> Vec<u8> {
     bgra
 }
 
+fn sanitize_tsv_field(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '\t' | '\r' | '\n' => ' ',
+            _ => c,
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 fn recognize_crop_text(
     eng: &tack_ocr::Engine,
     crop: &image::RgbaImage,
+    upscale: Option<u32>,
 ) -> Result<(String, f32), String> {
     let bgra = rgba_to_bgra(crop);
     let res = eng
-        .recognize_bgra(&bgra, crop.width(), crop.height())
+        .recognize_bgra_with_upscale(&bgra, crop.width(), crop.height(), upscale)
         .map_err(|e| format!("{e}"))?;
     if res.lines.is_empty() {
         return Ok((String::new(), 0.0));
@@ -733,6 +763,8 @@ struct FrameCache {
     gray: Vec<f32>,
     /// 该帧识别到的行（TSV 的 i/坐标/score/text 原文，逐行）
     lines: Vec<String>,
+    /// 开启 --structured 且命中先切后识时缓存该帧的结构化行
+    structured: Option<String>,
     /// 开启 --with-marker 时缓存该帧的行首金框分值
     marker: Option<f64>,
 }
@@ -749,6 +781,8 @@ fn main() {
     let mut prefilter = true;
     let mut dedup = true;
     let mut crop_mode = true;
+    let mut structured_mode = false;
+    let mut upscale_opt: Option<u32> = None;
     let mut prefilter_min = 0.06f64;
     let mut prefilter_yellow = 0.01f64;
     let mut dedup_max = 0.012f64;
@@ -759,6 +793,14 @@ fn main() {
             "--no-prefilter" => prefilter = false,
             "--no-dedup" => dedup = false,
             "--no-crop" => crop_mode = false,
+            "--structured" => structured_mode = true,
+            "--upscale" => match args.next().and_then(|s| s.parse::<u32>().ok()) {
+                Some(u @ (0 | 2 | 3 | 4)) => upscale_opt = Some(u),
+                _ => {
+                    eprintln!("--upscale 需要 0、2、3 或 4");
+                    std::process::exit(2);
+                }
+            },
             "--debug-crop" => {
                 debug_crop = args.next().map(PathBuf::from);
                 if debug_crop.is_none() {
@@ -984,6 +1026,9 @@ fn main() {
                     for line in &c.lines {
                         let _ = writeln!(out, "{line}");
                     }
+                    if let Some(ref sline) = c.structured {
+                        let _ = writeln!(out, "{sline}");
+                    }
                     if !c.lines.is_empty() {
                         if let Some(sc) = c.marker {
                             let _ = writeln!(out, "M\t{sc:.3}\t{}", img_path.display());
@@ -999,7 +1044,7 @@ fn main() {
         let feat = analyze(&rgba);
         if prefilter && feat.is_empty(prefilter_min, prefilter_yellow) {
             skipped_empty += 1;
-            cache = Some(FrameCache { group, gray, lines: Vec::new(), marker: None });
+            cache = Some(FrameCache { group, gray, lines: Vec::new(), structured: None, marker: None });
             continue;
         }
 
@@ -1028,7 +1073,19 @@ fn main() {
 
         let t1 = Instant::now();
         let mut lines: Vec<String> = Vec::new();
+        let mut structured_line: Option<String> = None;
         let mut used_crop = false;
+
+        // crop_mode 下默认 upscale=2（实测提速 ~1.7× 且不掉精度）；--no-crop 默认 None（保持旧版逐字节兼容）
+        // 空字符串环境变量视为未设置，避免意外退回 3×
+        let has_env_upscale = std::env::var_os("TACK_OCR_UPSCALE").is_some_and(|v| !v.is_empty());
+        let effective_upscale = if let Some(u) = upscale_opt {
+            Some(u)
+        } else if crop_mode && !has_env_upscale {
+            Some(2)
+        } else {
+            None
+        };
 
         // ③ 先切后识：成功定位左右文本区时，分别识别 killer 与 victim 并合并输出；
         //    若无法定位（如自杀/爆能器同色条），自动回退整图识别。
@@ -1058,16 +1115,18 @@ fn main() {
                     }
 
                     match (
-                        recognize_crop_text(eng, &k_img),
-                        recognize_crop_text(eng, &v_img),
+                        recognize_crop_text(eng, &k_img, effective_upscale),
+                        recognize_crop_text(eng, &v_img, effective_upscale),
                     ) {
                         (Ok((k_txt, k_sc)), Ok((v_txt, v_sc))) => {
                             used_crop = true;
                             crop_stats.hit += 1;
-                            let combined = match (k_txt.is_empty(), v_txt.is_empty()) {
-                                (false, false) => format!("{k_txt} {v_txt}"),
-                                (false, true) => k_txt,
-                                (true, false) => v_txt,
+                            let k_clean = sanitize_tsv_field(&k_txt);
+                            let v_clean = sanitize_tsv_field(&v_txt);
+                            let combined = match (k_clean.is_empty(), v_clean.is_empty()) {
+                                (false, false) => format!("{k_clean} {v_clean}"),
+                                (false, true) => k_clean.clone(),
+                                (true, false) => v_clean.clone(),
                                 (true, true) => String::new(),
                             };
                             if !combined.is_empty() {
@@ -1087,6 +1146,13 @@ fn main() {
                                 );
                                 let _ = writeln!(out, "{row}");
                                 lines.push(row);
+                                if structured_mode {
+                                    let team = if crops.left_is_teal { "ally" } else { "enemy" };
+                                    let yb = if crops.self_yellow_border { 1 } else { 0 };
+                                    let sline = format!("S\t{team}\t{yb}\t{k_clean}\t{v_clean}");
+                                    let _ = writeln!(out, "{sline}");
+                                    structured_line = Some(sline);
+                                }
                             }
                         }
                         (Err(e), _) | (_, Err(e)) => {
@@ -1102,7 +1168,7 @@ fn main() {
 
         if !used_crop {
             let bgra = rgba_to_bgra(&rgba);
-            let res = match eng.recognize_bgra(&bgra, w, h) {
+            let res = match eng.recognize_bgra_with_upscale(&bgra, w, h, upscale_opt) {
                 Ok(r) => r,
                 Err(e) => {
                     failed += 1;
@@ -1148,7 +1214,7 @@ fn main() {
                 let _ = writeln!(out, "M\t{sc:.3}\t{}", img_path.display());
             }
         }
-        cache = Some(FrameCache { group, gray, lines, marker: frame_marker });
+        cache = Some(FrameCache { group, gray, lines, structured: structured_line, marker: frame_marker });
     }
     let _ = out.flush();
 
@@ -1187,5 +1253,186 @@ fn main() {
         if failed > 0 {
             eprintln!("[filter] 读取/识别失败 {} 张", failed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEAL_PX: image::Rgba<u8> = image::Rgba([95, 175, 162, 255]);
+    const RED_PX: image::Rgba<u8> = image::Rgba([225, 102, 82, 255]);
+    const YELLOW_PX: image::Rgba<u8> = image::Rgba([235, 225, 110, 255]);
+    const WHITE_PX: image::Rgba<u8> = image::Rgba([245, 245, 245, 255]);
+    const GRAY_PX: image::Rgba<u8> = image::Rgba([80, 80, 80, 255]);
+
+    fn fill_rect(
+        img: &mut image::RgbaImage,
+        x0: u32,
+        y0: u32,
+        x1: u32,
+        y1: u32,
+        px: image::Rgba<u8>,
+    ) {
+        let w = img.width();
+        let h = img.height();
+        for y in y0.min(h)..y1.min(h) {
+            for x in x0.min(w)..x1.min(w) {
+                img.put_pixel(x, y, px);
+            }
+        }
+    }
+
+    /// 构造标准 760×50 合成击杀条：左阵营色 + 右阵营色 + 白字杀手 + 宽白枪械块 + 白字受害者
+    fn make_killfeed_image(left_is_teal: bool, left_border_mode: &str) -> image::RgbaImage {
+        let mut img = image::RgbaImage::from_pixel(760, 50, GRAY_PX);
+        let (left_px, right_px) = if left_is_teal {
+            (TEAL_PX, RED_PX)
+        } else {
+            (RED_PX, TEAL_PX)
+        };
+        let split_x = 460u32;
+        fill_rect(&mut img, 180, 0, split_x, 50, left_px);
+        fill_rect(&mut img, split_x, 0, 760, 50, right_px);
+
+        // 左头像区域（180..250）
+        match left_border_mode {
+            // 本机黄框：上下边缘都有黄色，中间右侧有黄竖边
+            "both_edges" => {
+                fill_rect(&mut img, 180, 0, 250, 4, YELLOW_PX);
+                fill_rect(&mut img, 180, 46, 250, 50, YELLOW_PX);
+                fill_rect(&mut img, 246, 0, 250, 50, YELLOW_PX);
+            }
+            // 仅顶部单侧暖黄（模拟天空/墙面误入上边缘）
+            "top_only" => {
+                fill_rect(&mut img, 180, 0, 250, 4, YELLOW_PX);
+            }
+            // 敌方金发头像：只在中间行大面积发黄，上下边缘无黄边
+            "blond_face" => {
+                fill_rect(&mut img, 190, 12, 240, 38, YELLOW_PX);
+            }
+            _ => {}
+        }
+
+        // 模拟杀手白字（两个窄字块，高度 20）
+        fill_rect(&mut img, 270, 15, 286, 35, WHITE_PX);
+        fill_rect(&mut img, 292, 15, 308, 35, WHITE_PX);
+        // 模拟枪械图标（宽 52 >= 0.65 * 50 = 33，靠近 split_x 左侧）
+        fill_rect(&mut img, 390, 18, 442, 32, WHITE_PX);
+        // 模拟受害者白字
+        fill_rect(&mut img, 490, 15, 510, 35, WHITE_PX);
+        fill_rect(&mut img, 516, 15, 536, 35, WHITE_PX);
+        img
+    }
+
+    #[test]
+    fn color_predicates_classify_expected_pixels() {
+        assert!(is_teal_strict(95, 175, 162));
+        assert!(!is_teal_strict(225, 102, 82));
+        assert!(is_red_strict(200, 60, 60));
+        assert!(!is_red_strict(95, 175, 162));
+        assert!(is_yellow(235, 225, 110));
+        assert!(!is_yellow(240, 240, 240));
+        assert!(is_teal_band(136, 152, 121));
+        assert!(is_red_band(238, 103, 84));
+        assert!(!is_teal_band(235, 225, 110));
+        assert!(!is_red_band(235, 225, 110));
+    }
+
+    #[test]
+    fn feat_empty_detection_respects_color_and_yellow_fallback() {
+        let blank = image::RgbaImage::from_pixel(760, 50, GRAY_PX);
+        assert!(analyze(&blank).is_empty(0.06, 0.01));
+
+        let bar = make_killfeed_image(true, "none");
+        assert!(!analyze(&bar).is_empty(0.06, 0.01));
+
+        let mut yellow_only = image::RgbaImage::from_pixel(760, 50, GRAY_PX);
+        fill_rect(&mut yellow_only, 0, 0, 60, 50, YELLOW_PX);
+        assert!(!analyze(&yellow_only).is_empty(0.06, 0.01));
+    }
+
+    #[test]
+    fn marker_score_only_samples_left_fraction() {
+        let blank = image::RgbaImage::from_pixel(200, 50, GRAY_PX);
+        assert_eq!(marker_score(&blank, 0.5, 3), 0.0);
+
+        let mut left_y = image::RgbaImage::from_pixel(200, 50, GRAY_PX);
+        fill_rect(&mut left_y, 0, 0, 50, 50, YELLOW_PX);
+        assert!(marker_score(&left_y, 0.5, 3) > 40.0);
+
+        let mut right_y = image::RgbaImage::from_pixel(200, 50, GRAY_PX);
+        fill_rect(&mut right_y, 120, 0, 200, 50, YELLOW_PX);
+        assert_eq!(marker_score(&right_y, 0.5, 3), 0.0);
+    }
+
+    #[test]
+    fn mad_and_gray_blocks_behave_as_expected() {
+        let a = image::RgbaImage::from_pixel(128, 32, image::Rgba([20, 20, 20, 255]));
+        let b = image::RgbaImage::from_pixel(128, 32, image::Rgba([220, 220, 220, 255]));
+        let ga = gray_blocks(&a);
+        let gb = gray_blocks(&b);
+        assert_eq!(mad(&ga, &ga), 0.0);
+        assert!(mad(&ga, &gb) > 0.5);
+        assert_eq!(mad(&ga, &[0.0; 3]), f32::INFINITY);
+    }
+
+    #[test]
+    fn segment_killfeed_ally_with_yellow_border() {
+        let img = make_killfeed_image(true, "both_edges");
+        let crops = segment_killfeed(&img).expect("should segment ally self kill");
+        assert!(crops.left_is_teal);
+        assert!(crops.self_yellow_border);
+        assert!(crops.killer_x0 >= 246 && crops.killer_x1 <= 390);
+        assert!(crops.victim_x0 >= 460 && crops.victim_x1 <= 650);
+    }
+
+    #[test]
+    fn segment_killfeed_ally_rejects_top_only_yellow() {
+        let img = make_killfeed_image(true, "top_only");
+        let crops = segment_killfeed(&img).expect("should segment ally kill");
+        assert!(crops.left_is_teal);
+        assert!(!crops.self_yellow_border);
+    }
+
+    #[test]
+    fn segment_killfeed_ally_rejects_scattered_edge_yellow_without_vertical_bar() {
+        let mut img = make_killfeed_image(true, "none");
+        // 在 0..x_split 上下边缘散布 > 23 列黄噪点，但中间无竖向黄框边
+        fill_rect(&mut img, 260, 0, 295, 2, YELLOW_PX);
+        fill_rect(&mut img, 260, 48, 295, 50, YELLOW_PX);
+        let crops = segment_killfeed(&img).expect("should segment ally kill");
+        assert!(crops.left_is_teal);
+        assert!(!crops.self_yellow_border);
+    }
+
+    #[test]
+    fn segment_killfeed_enemy_with_blond_avatar_is_not_self() {
+        let img = make_killfeed_image(false, "blond_face");
+        let crops = segment_killfeed(&img).expect("should segment enemy kill");
+        assert!(!crops.left_is_teal);
+        assert!(!crops.self_yellow_border);
+
+        let img_both = make_killfeed_image(false, "both_edges");
+        let crops_both = segment_killfeed(&img_both).expect("should segment enemy kill");
+        assert!(!crops_both.left_is_teal);
+        assert!(!crops_both.self_yellow_border);
+    }
+
+    #[test]
+    fn segment_killfeed_fallbacks_for_no_split_and_tiny_image() {
+        let same_color = image::RgbaImage::from_pixel(760, 50, TEAL_PX);
+        assert!(matches!(segment_killfeed(&same_color), Err(CropFallback::NoSplit)));
+
+        let tiny = image::RgbaImage::from_pixel(80, 16, TEAL_PX);
+        assert!(matches!(
+            segment_killfeed(&tiny),
+            Err(CropFallback::NarrowWindow)
+        ));
+    }
+
+    #[test]
+    fn sanitize_tsv_field_strips_control_delimiters() {
+        assert_eq!(sanitize_tsv_field(" a\tb\r\nc "), "a b  c");
     }
 }

@@ -7,10 +7,10 @@
  * - 浏览器侧数据走 ctx.webServer 路由（自定义 @Remote 需要 typert 代码生成，bundle 用不了）。
  */
 import path from 'node:path'
-import { existsSync, readFileSync, writeFileSync, mkdirSync, statSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, mkdirSync, statSync, realpathSync, renameSync, unlinkSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { execFile, spawn } from 'node:child_process'
-import { stat } from 'node:fs/promises'
+import { stat, rm } from 'node:fs/promises'
 import os from 'node:os'
 import { runPipeline } from './lib/engine.js'
 import { sendJson, sendText, readJsonBody, serveFile } from './lib/http.js'
@@ -152,7 +152,24 @@ function loadStoredSettings () {
 
 function saveStoredSettings (value) {
   mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true })
-  writeFileSync(SETTINGS_FILE, JSON.stringify(value, null, 2), 'utf8')
+  const tmpFile = `${SETTINGS_FILE}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`
+  writeFileSync(tmpFile, JSON.stringify(value, null, 2), 'utf8')
+  const retryable = new Set(['EPERM', 'EACCES', 'EBUSY'])
+  const sleepBuf = new Int32Array(new SharedArrayBuffer(4))
+  try {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        renameSync(tmpFile, SETTINGS_FILE)
+        return
+      } catch (error) {
+        if (attempt >= 3 || !retryable.has(error?.code)) throw error
+        Atomics.wait(sleepBuf, 0, 0, 30 * (attempt + 1))
+      }
+    }
+  } catch (error) {
+    try { unlinkSync(tmpFile) } catch {}
+    throw error
+  }
 }
 
 /** 只接受已知字段，避免设置文件里塞进任意东西。 */
@@ -345,12 +362,21 @@ export function apply (ctx, config) {
     if (!existsSync(cfg.engineScript)) {
       throw new Error(`引擎脚本不存在: ${cfg.engineScript}`)
     }
+    const runId = job ? job.id : `local-${++localSeq}`
+    const workRoot = path.resolve(os.tmpdir(), 'AutoReel')
+    const safeStem = stem.replace(/[\\/:*?"<>|]+/g, '_').replace(/^\.+$/, '') || 'run'
+    const safeId = String(runId).replace(/[^a-zA-Z0-9._-]+/g, '_') || 'run'
+    const candidateWork = path.join(workRoot, `${safeStem}-${safeId}`)
+    const workDir = resolveWithin(workRoot, path.basename(candidateWork))
+    const isolatedWorkDir = workDir && workDir !== workRoot ? workDir : null
+
     const rec = {
-      id: job ? job.id : `local-${++localSeq}`,
+      id: runId,
       label: `auto-reel ${path.basename(request.source)}`,
       source: request.source,
       stem,
       outDir,
+      workDir: isolatedWorkDir,
       engine: 'js',
       pre,
       post,
@@ -389,6 +415,7 @@ export function apply (ctx, config) {
       localId: request.localId,
       roi: request.roi,
       ocrExe: cfg.ocrExe,
+      ...(isolatedWorkDir ? { workDir: isolatedWorkDir } : {}),
       // kfocr 只认 --models 参数或 TACK_OCR_MODELS 环境变量
       env: cfg.modelsDir ? { ...process.env, TACK_OCR_MODELS: cfg.modelsDir } : undefined,
       keepWork: cfg.keepWork,
@@ -428,7 +455,7 @@ export function apply (ctx, config) {
       pipeline.cancel()
     }
 
-    const finished = pipeline.done.then(({ code, error }) => {
+    const finished = pipeline.done.then(async ({ code, error }) => {
       rec.finishedAt = Date.now()
       if (rec.status !== 'completed') {
         rec.status = rec.canceled ? 'killed' : 'failed'
@@ -439,6 +466,24 @@ export function apply (ctx, config) {
           const tail = rec.log.filter((line) => line.trim()).slice(-1)[0]
           rec.error = error || `引擎退出码 ${code}${tail ? `：${tail}` : ''}`
           rec.progress = rec.error
+        }
+      }
+      if (rec.canceled && !cfg.keepWork && rec.workDir) {
+        // taskkill /T /F 强杀会跳过引擎自清理；在释放 activeId 前校验边界并重试删除本 run 专属目录
+        const workRoot = path.resolve(os.tmpdir(), 'AutoReel')
+        const rel = path.relative(workRoot, rec.workDir)
+        const safeWork = rel && !rel.startsWith('..') && !path.isAbsolute(rel)
+          ? resolveWithin(workRoot, rel)
+          : null
+        if (safeWork && safeWork !== workRoot) {
+          for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+              await rm(safeWork, { recursive: true, force: true })
+              break
+            } catch {
+              await new Promise((resolve) => setTimeout(resolve, 200))
+            }
+          }
         }
       }
       if (activeId === rec.id) activeId = null
@@ -685,6 +730,16 @@ export function apply (ctx, config) {
     const declared = declaredOrigin()
     const host = String(headers.host || '')
 
+    // Host 校验对所有请求生效（包括不带 Origin 的同源 GET）：
+    // 宿主声明了 origin 时，Host 必须就是它的 host；否则必须是回环。
+    // 这一步专门挡 DNS rebinding：evil.example 解析到 127.0.0.1 时 Host 是 evil.example，
+    // 即使不带 Origin 或 Origin 与它自洽也进不来。
+    const declaredHost = declared ? hostOf(declared) : null
+    const hostOk = declaredHost
+      ? host.toLowerCase() === declaredHost.toLowerCase()
+      : LOOPBACK_HOST.test(host)
+    if (!hostOk) return deny(res, 403, 'forbidden host')
+
     if (origin !== undefined) {
       if (origin === 'null') {
         // file:// 页面与 sandboxed iframe 都是 Origin: null；只有显式配置才放行，
@@ -703,15 +758,6 @@ export function apply (ctx, config) {
           return deny(res, 403, 'forbidden origin')
         }
       }
-
-      // Host 校验：宿主声明了 origin 时，Host 必须就是它的 host；否则必须是回环。
-      // 这一步专门挡 DNS rebinding：evil.example 解析到 127.0.0.1 时 Host 是 evil.example，
-      // 不在允许集合里，即使 Origin 与它自洽也进不来。
-      const declaredHost = declared ? hostOf(declared) : null
-      const hostOk = declaredHost
-        ? host.toLowerCase() === declaredHost.toLowerCase()
-        : LOOPBACK_HOST.test(host)
-      if (!hostOk) return deny(res, 403, 'forbidden host')
 
       if (typeof res.setHeader === 'function') {
         res.setHeader('Access-Control-Allow-Origin', origin)
@@ -885,6 +931,10 @@ export function apply (ctx, config) {
   route('exact', '/autoreel/api/cut', async (req, res) => {
     if (req.method !== 'POST') { sendText(res, 405, 'method not allowed'); return }
     try {
+      if (activeId) {
+        const active = runs.get(activeId)
+        throw new Error(`已有剪辑任务在跑（${activeId}：${active?.progress ?? '准备中'}），等它结束或先 job_kill。`)
+      }
       const body = await readJsonBody(req)
       const asked = body && typeof body === 'object' ? body : {}
       // 面板里的「最新一条」必须按面板当前的目录解析，不能沿用已保存的 sourcePath
@@ -936,13 +986,16 @@ export function apply (ctx, config) {
       const items = await buildLibrary(settings.outputDir, { ffprobe: 'ffprobe', ffmpeg: 'ffmpeg' })
       const base = mediaBase(req)
       // URL 由这里拼：lib/library.js 只认目录与文件名，不关心路由前缀
-      const decorated = items.map((item) => ({
-        ...item,
-        mediaUrl: `${base}${MEDIA_PREFIX}${encodeURIComponent(item.stem)}/${encodeURIComponent(item.file)}`,
-        posterUrl: item.posterFile
-          ? `${MEDIA_PREFIX}${encodeURIComponent(item.stem)}/${encodeURIComponent(item.posterFile)}`
-          : null
-      }))
+      const decorated = items.map((item) => {
+        const pv = item.posterMtime || item.mtime
+        return {
+          ...item,
+          mediaUrl: `${base}${MEDIA_PREFIX}${encodeURIComponent(item.stem)}/${encodeURIComponent(item.file)}`,
+          posterUrl: item.posterFile
+            ? `${MEDIA_PREFIX}${encodeURIComponent(item.stem)}/${encodeURIComponent(item.posterFile)}${Number.isFinite(pv) && pv > 0 ? `?v=${Math.trunc(pv)}` : ''}`
+            : null
+        }
+      })
       sendJson(res, 200, {
         dir: settings.outputDir,
         items: decorated,

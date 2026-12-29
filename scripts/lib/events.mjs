@@ -27,6 +27,66 @@ const NOISE = /[\s\p{P}]/gu
 const LEADING_NON_CJK = /^[^\u4E00-\u9FFF]+/u
 const CJK_START = /^[\u4E00-\u9FFF]/
 const ASCII_BETWEEN_CJK = /(?<=[\u4E00-\u9FFF])[0-9A-Za-z](?=[\u4E00-\u9FFF])/gu
+const KILLER_LEADING_JUNK = /^[0-9A-Za-z]{1,2}(?=[\u4E00-\u9FFF]{2,})/u
+
+/**
+ * 清洗结构化模式下的杀手名：只剥「1–2 个 ASCII 杂字 + ≥2 个汉字」的已知图标残留
+ * （如 `6薛之谦`、`PA醇情酒`、`II芮娜`、`IV乐邦詹士`），不伤英文 ID（`ToneAim`、`Ed1son`）。
+ */
+export function cleanKillerText (killer, localId = '') {
+  const s = String(killer ?? '').replace(NOISE, '')
+  if (!s) return ''
+  const id = String(localId ?? '').replace(NOISE, '')
+  if (id && s.startsWith(id)) return s
+  return s.replace(KILLER_LEADING_JUNK, '')
+}
+
+/**
+ * 判断一行 OCR 结果是不是「本机击杀」。
+ * 优先走结构化通道（team / yellowBar / killer / victim），彻底避免敌方金发头像与撞名误判；
+ * 非结构化行回退至 normalizeKillText。
+ *
+ * @param {{text?:string,team?:string|null,yellowBar?:boolean,killer?:string|null,victim?:string|null}} row
+ * @param {string} localId
+ * @returns {{text:string,killer:string,victim:string,team:string|null,yellowBar:boolean,structured:boolean}|null}
+ */
+export function matchSelfKillRow (row, localId) {
+  const id = String(localId ?? '').replace(NOISE, '')
+  if (!id || !row) return null
+  if (row.team === 'enemy') return null
+
+  if (row.team === 'ally' && typeof row.killer === 'string' && typeof row.victim === 'string') {
+    const rawK = String(row.killer).replace(NOISE, '')
+    const cleanK = cleanKillerText(row.killer, id)
+    const v = String(row.victim).replace(NOISE, '').replace(ASCII_BETWEEN_CJK, '')
+    if ((!rawK && !cleanK) || !v) return null
+    const matches = (k) => Boolean(k) && (
+      k === id ||
+      (id.length >= 3 && k === id.slice(1)) ||
+      (row.yellowBar === true && id.length >= 4 && textDistance(k, id) <= 1)
+    )
+    if (!matches(rawK) && !matches(cleanK)) return null
+    return {
+      text: id + v,
+      killer: id,
+      victim: v,
+      team: 'ally',
+      yellowBar: Boolean(row.yellowBar),
+      structured: true
+    }
+  }
+
+  const norm = normalizeKillText(row.text, localId)
+  if (!norm) return null
+  return {
+    text: norm,
+    killer: id,
+    victim: norm.slice(id.length),
+    team: null,
+    yellowBar: false,
+    structured: false
+  }
+}
 
 /** 行首金框的判定阈值（%）：与推断本机 ID 用的是同一个值。 */
 export const SELF_MARKER_MIN = 3.0
@@ -123,7 +183,8 @@ export function dropUnmarkedHits (hits, { minMarker = SELF_MARKER_VETO } = {}) {
   const kept = []
   const dropped = []
   for (const h of hits ?? []) {
-    if ((h.marker ?? 0) >= minMarker) kept.push(h)
+    if (h.team === 'enemy') dropped.push(h)
+    else if (h.yellowBar === true || (h.marker ?? 0) >= minMarker) kept.push(h)
     else dropped.push(h)
   }
   return { kept, dropped }
@@ -392,17 +453,86 @@ export function localIdFromTexts (texts, { minSamples = 2 } = {}) {
 }
 
 /**
- * 收集「行首黄框」的行，再推断本机 ID；样本不足或前缀不可信时返回 null。
+ * 收集「行首黄框 / 结构化我方本机黄边」的行，再推断本机 ID；样本不足或前缀不可信时返回 null。
  *
- * @param {Array<{text:string,path:string}>} rows
+ * @param {Array<{text:string,path:string,team?:string|null,yellowBar?:boolean,killer?:string|null,victim?:string|null}>} rows
  * @param {(path:string)=>number} markerOf  行首淡黄占比（0-100）
  * @param {{minScore?:number,minSamples?:number}} [options]
  */
 export function autoLocalId (rows, markerOf, { minScore = 3.0, minSamples = 2 } = {}) {
+  // 1. 优先走结构化直投：raw / clean 双轨计票，既合并随机 ASCII 杂字，
+  //    又保全所有帧一致出现的真实混合 ID（如 `S1小王`、`DJ阿强`）。
+  const pickBestKiller = (pairMap) => {
+    /** @type {Map<string, number>} */
+    const supportMap = new Map()
+    for (const [k, vm] of pairMap) {
+      let sup = 0
+      for (const cnt of vm.values()) sup += Math.min(cnt, MAX_TEXT_WEIGHT)
+      supportMap.set(k, sup)
+    }
+    // 合并「首字漏识」的短 killer 到高票完整 killer（如 `奇堡恶霸鱼` → `比奇堡恶霸鱼`）
+    for (const shortK of [...supportMap.keys()]) {
+      if (shortK.length < 2) continue
+      const fullK = [...supportMap.keys()].find(
+        cand => cand !== shortK && cand.length >= 3 && shortK === cand.slice(1) && (supportMap.get(cand) ?? 0) >= (supportMap.get(shortK) ?? 0)
+      )
+      if (fullK) {
+        supportMap.set(fullK, (supportMap.get(fullK) ?? 0) + (supportMap.get(shortK) ?? 0))
+        supportMap.delete(shortK)
+      }
+    }
+    let maxSupport = 0
+    for (const sup of supportMap.values()) if (sup > maxSupport) maxSupport = sup
+    if (maxSupport < minSamples) return null
+    const need = Math.max(minSamples, Math.ceil(maxSupport * ID_SUPPORT_RATIO))
+    let best = null
+    let bestSupport = 0
+    for (const [k, sup] of supportMap) {
+      if (sup < need) continue
+      if (!best || k.length > best.length || (k.length === best.length && sup > bestSupport)) {
+        best = k
+        bestSupport = sup
+      }
+    }
+    return best ? { id: best, support: bestSupport } : null
+  }
+
+  /** @type {Map<string, Map<string, number>>} */
+  const rawPairs = new Map()
+  /** @type {Map<string, Map<string, number>>} */
+  const cleanPairs = new Map()
+  for (const r of rows ?? []) {
+    if (r.team !== 'ally' || !r.killer || !r.victim) continue
+    const marked = r.yellowBar === true || (r.path && markerOf(r.path) >= minScore)
+    if (!marked) continue
+    const rawK = String(r.killer).replace(NOISE, '')
+    const cleanK = cleanKillerText(r.killer)
+    const v = String(r.victim).replace(NOISE, '').replace(ASCII_BETWEEN_CJK, '')
+    if (!v) continue
+    if (rawK) {
+      let vm = rawPairs.get(rawK)
+      if (!vm) { vm = new Map(); rawPairs.set(rawK, vm) }
+      vm.set(v, (vm.get(v) ?? 0) + 1)
+    }
+    if (cleanK) {
+      let vm = cleanPairs.get(cleanK)
+      if (!vm) { vm = new Map(); cleanPairs.set(cleanK, vm) }
+      vm.set(v, (vm.get(v) ?? 0) + 1)
+    }
+  }
+  const rawBest = rawPairs.size > 0 ? pickBestKiller(rawPairs) : null
+  const cleanBest = cleanPairs.size > 0 ? pickBestKiller(cleanPairs) : null
+  if (rawBest || cleanBest) {
+    if (!rawBest) return cleanBest.id
+    if (!cleanBest) return rawBest.id
+    return cleanBest.support > rawBest.support ? cleanBest.id : rawBest.id
+  }
+
+  // 2. 回退：原有文本公共前缀推断（显式排除已判定为 enemy 的行）
   const texts = []
   for (const r of rows ?? []) {
-    if (!r.text || !r.path) continue
-    if (markerOf(r.path) < minScore) continue
+    if (!r.text || !r.path || r.team === 'enemy') continue
+    if (r.yellowBar !== true && markerOf(r.path) < minScore) continue
     texts.push(r.text)
   }
   return localIdFromTexts(texts, { minSamples })

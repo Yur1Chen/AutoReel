@@ -55,7 +55,7 @@ function childEnv (options, command) {
  * @param {string} [options.ocrExe]
  * @param {string} [options.workDir]
  * @param {boolean} [options.keepWork]
- * @param {'full'|'keyframe'} [options.extract]
+ * @param {'full'|'keyframe'|'hybrid'} [options.extract]
  * @param {'libx264'|'nvenc'|'auto'} [options.encoder]
  * @param {boolean} [options.fastCopy]
  * @param {number} [options.cutJobs]

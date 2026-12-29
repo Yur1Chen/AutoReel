@@ -219,7 +219,7 @@ assert.equal(rich.duration, 25.5)
 assert.deepEqual(rich.victims, ['贤者', '芮娜'])
 assert.equal(rich.killEvents[0].timeInReel, 3.5)
 assert.ok(rich.mediaUrl.includes('/autoreel/media/'), 'mediaUrl 不对')
-assert.ok(String(rich.posterUrl).endsWith('poster.jpg'), 'posterUrl 不对')
+assert.match(String(rich.posterUrl), /\/poster\.jpg\?v=\d+$/, 'posterUrl 应带版本查询参数')
 const bare = res.json.items.find((i) => i.stem === '2025.09.14 - 10.48.16.04')
 assert.equal(bare.kills, null, '没有侧车的成片不该编杀数')
 assert.equal(res.json.summary.kills, 2)
@@ -334,6 +334,46 @@ res = await call('/autoreel/api/settings', {
 })
 assert.equal(res.status, 403)
 console.log('[PASS] allowFileOrigin：null 放行、cross-site 拒绝')
+
+// 15. 无 Origin 的 DNS rebinding（同源 GET）：Host 不合法也必须返回 403
+res = await call('/autoreel/api/settings', {
+  routeList: declaredRoutes,
+  headers: { host: 'evil.example:53145' }
+})
+assert.equal(res.status, 403)
+res = await call('/autoreel/api/settings', {
+  headers: { host: 'evil.example:64040' }
+})
+assert.equal(res.status, 403)
+res = await call('/autoreel/api/settings', {
+  headers: { host: '' }
+})
+assert.equal(res.status, 403)
+res = await call('/autoreel/api/settings', {
+  routeList: fileOriginRoutes,
+  headers: { origin: 'null', host: 'evil.example:53145' }
+})
+assert.equal(res.status, 403)
+res = await call('/autoreel/api/settings', {
+  headers: { host: '[::1]:64040' }
+})
+assert.equal(res.status, 200)
+console.log('[PASS] Host 校验：无 Origin/空 Host/Origin:null 非法 Host 拒 403，IPv6 回环放行 200')
+
+// 16. media 路由支持带 ?v= 查询参数的封面请求，并拒绝非媒体后缀
+res = await call('/autoreel/media', {
+  method: 'HEAD',
+  url: '/autoreel/media/' + encodeURIComponent('2026.11.21 - 23.24.02.04') + '/poster.jpg?v=12345'
+})
+assert.equal(res.status, 200)
+assert.equal(res.headers['Content-Type'], 'image/jpeg')
+assert.equal(Number(res.headers['Content-Length']), 4)
+res = await call('/autoreel/media', {
+  method: 'HEAD',
+  url: '/autoreel/media/' + encodeURIComponent('2026.11.21 - 23.24.02.04') + '/secret.txt?v=12345'
+})
+assert.equal(res.status, 403)
+console.log('[PASS] media 路由带 ?v= 查询参数返回 200（含 Content-Type/Length），非媒体返回 403')
 
 for (const dispose of disposers) dispose()
 fs.rmSync(sandbox, { recursive: true, force: true })

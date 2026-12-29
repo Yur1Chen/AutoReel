@@ -12,6 +12,8 @@ import {
   normalizeKillText,
   localIdFromTexts,
   autoLocalId,
+  cleanKillerText,
+  matchSelfKillRow,
   dropUnmarkedHits,
   markerChannelUsable,
   highlightSegments
@@ -284,10 +286,107 @@ for (const c of roiCases) {
 }
 console.log()
 
+// ── 结构化通道（v0.4.0：team / yellowBar / killer / victim）─────────
+const structCases = [
+  ['cleanKillerText 剥 6薛之谦', cleanKillerText('6薛之谦') === '薛之谦', '薛之谦', cleanKillerText('6薛之谦')],
+  ['cleanKillerText 剥 PA醇情酒', cleanKillerText('PA醇情酒') === '醇情酒', '醇情酒', cleanKillerText('PA醇情酒')],
+  ['cleanKillerText 剥 II芮娜', cleanKillerText('II芮娜') === '芮娜', '芮娜', cleanKillerText('II芮娜')],
+  ['cleanKillerText 保留 ToneAim', cleanKillerText('ToneAim') === 'ToneAim', 'ToneAim', cleanKillerText('ToneAim')],
+  ['cleanKillerText 保留 Ed1son', cleanKillerText('Ed1son') === 'Ed1son', 'Ed1son', cleanKillerText('Ed1son')],
+  ['cleanKillerText 保留 A1B2', cleanKillerText('A1B2') === 'A1B2', 'A1B2', cleanKillerText('A1B2')]
+]
+for (const [label, ok, exp, got] of structCases) {
+  if (!ok) failed++
+  console.log(`${ok ? '[PASS]' : '[FAIL]'}  ${label.padEnd(34)} 期望 ${exp} 实得 ${got}`)
+}
+
+{
+  // 结构化 autoLocalId：含敌方金发头像干扰行
+  const sRows = [
+    { t: 9.5, text: 'Ed1son 乐邦詹士', killer: 'Ed1son', victim: '乐邦詹士', team: 'enemy', yellowBar: false, path: 'e1' },
+    { t: 10.0, text: 'Ed1son 乐邦詹士', killer: 'Ed1son', victim: '乐邦詹士', team: 'enemy', yellowBar: false, path: 'e2' },
+    { t: 69.5, text: '乐邦詹士 country', killer: '乐邦詹士', victim: 'country', team: 'ally', yellowBar: true, path: 'a1' },
+    { t: 70.0, text: '乐邦詹士 Ed1son', killer: '乐邦詹士', victim: 'Ed1son', team: 'ally', yellowBar: true, path: 'a2' },
+    { t: 75.0, text: 'IV 乐邦詹士 破纪鹿', killer: 'IV 乐邦詹士', victim: '破纪鹿', team: 'ally', yellowBar: true, path: 'a3' }
+  ]
+  const id1 = autoLocalId(sRows, p => (p.startsWith('e') ? 28.8 : 4.0))
+  report(id1 === '乐邦詹士', '结构化 autoLocalId 免疫金发头像', '乐邦詹士', id1)
+
+  // 同受害者两次击杀仍推出正确 ID
+  const dupVictimRows = [
+    { t: 10, text: '乐邦詹士 贤者', killer: '乐邦詹士', victim: '贤者', team: 'ally', yellowBar: true, path: 'd1' },
+    { t: 20, text: '乐邦詹士 贤者', killer: '乐邦詹士', victim: '贤者', team: 'ally', yellowBar: true, path: 'd2' }
+  ]
+  const id2 = autoLocalId(dupVictimRows, () => 0)
+  report(id2 === '乐邦詹士', '结构化 autoLocalId 同受害者两次击杀', '乐邦詹士', id2)
+
+  // 纯英文 ID 杀中文对手
+  const enRows = [
+    { t: 10, text: 'ToneAim 贤者', killer: 'ToneAim', victim: '贤者', team: 'ally', yellowBar: true, path: 'n1' },
+    { t: 20, text: 'ToneAim 芮娜', killer: 'ToneAim', victim: '芮娜', team: 'ally', yellowBar: true, path: 'n2' }
+  ]
+  const id3 = autoLocalId(enRows, () => 0)
+  report(id3 === 'ToneAim', '结构化 autoLocalId 英文 ID 杀中文对手', 'ToneAim', id3)
+
+  // 撞名：敌杀我（marker 28.8）→ 拒；我杀同名人（ally + yellowBar）→ 留
+  const mEnemy = matchSelfKillRow({ text: '乐邦詹士 乐邦詹士', killer: '乐邦詹士', victim: '乐邦詹士', team: 'enemy', yellowBar: false }, '乐邦詹士')
+  const mAlly = matchSelfKillRow({ text: '乐邦詹士 乐邦詹士', killer: '乐邦詹士', victim: '乐邦詹士', team: 'ally', yellowBar: true }, '乐邦詹士')
+  report(mEnemy === null, 'matchSelfKillRow 撞名敌杀我拒', 'null', mEnemy)
+  report(mAlly?.victim === '乐邦詹士' && mAlly?.structured === true, 'matchSelfKillRow 撞名我杀同名人留', '乐邦詹士', mAlly?.victim ?? 'null')
+
+  // 前缀撞名：localId='乐邦' 遇 killer='乐邦詹士' → 拒
+  const mPrefix = matchSelfKillRow({ text: '乐邦詹士 香甜小蝶', killer: '乐邦詹士', victim: '香甜小蝶', team: 'ally', yellowBar: true }, '乐邦')
+  report(mPrefix === null, 'matchSelfKillRow 前缀撞名拒', 'null', mPrefix)
+
+  // yellowBar 下 6 字 ID 单字 OCR 误识容错
+  const mTypo = matchSelfKillRow({ text: '比奇堡恶霸土 being', killer: '比奇堡恶霸土', victim: 'being', team: 'ally', yellowBar: true }, '比奇堡恶霸鱼')
+  report(mTypo?.victim === 'being' && mTypo?.text === '比奇堡恶霸鱼being', 'matchSelfKillRow 黄边单字容错', '比奇堡恶霸鱼being', mTypo?.text ?? 'null')
+
+  // 非结构化行回退旧逻辑
+  const mFallback = matchSelfKillRow({ text: 'IV 比奇堡恶霸鱼 being' }, '比奇堡恶霸鱼')
+  report(mFallback?.structured === false && mFallback?.victim === 'being', 'matchSelfKillRow 非结构化回退', 'being', mFallback?.victim ?? 'null')
+
+  // 混合 ID：raw / clean 双轨计票保护真实混合 ID（如 S1小王 / DJ阿强），并合并随机杂字
+  const mixedIdRows = [
+    { t: 10, text: 'S1小王 贤者', killer: 'S1小王', victim: '贤者', team: 'ally', yellowBar: true, path: 'm1' },
+    { t: 20, text: 'S1小王 芮娜', killer: 'S1小王', victim: '芮娜', team: 'ally', yellowBar: true, path: 'm2' }
+  ]
+  const idMixed1 = autoLocalId(mixedIdRows, () => 0)
+  report(idMixed1 === 'S1小王', '结构化 autoLocalId 保留混合 ID S1小王', 'S1小王', idMixed1)
+
+  const djRows = [
+    { t: 10, text: 'DJ阿强 贤者', killer: 'DJ阿强', victim: '贤者', team: 'ally', yellowBar: true, path: 'j1' },
+    { t: 20, text: 'DJ阿强 芮娜', killer: 'DJ阿强', victim: '芮娜', team: 'ally', yellowBar: true, path: 'j2' }
+  ]
+  const idMixed2 = autoLocalId(djRows, () => 0)
+  report(idMixed2 === 'DJ阿强', '结构化 autoLocalId 保留混合 ID DJ阿强', 'DJ阿强', idMixed2)
+
+  // 随机杂字前缀仍被 clean 轨道合并出更高支持度
+  const junkRows = [
+    { t: 10, text: '6薛之谦 贤者', killer: '6薛之谦', victim: '贤者', team: 'ally', yellowBar: true, path: 'x1' },
+    { t: 20, text: '薛之谦 芮娜', killer: '薛之谦', victim: '芮娜', team: 'ally', yellowBar: true, path: 'x2' },
+    { t: 30, text: 'PA薛之谦 雷兹', killer: 'PA薛之谦', victim: '雷兹', team: 'ally', yellowBar: true, path: 'x3' }
+  ]
+  const idJunk = autoLocalId(junkRows, () => 0)
+  report(idJunk === '薛之谦', '结构化 autoLocalId 合并随机杂字前缀', '薛之谦', idJunk)
+
+  // localId='S1小王' 遇 OCR 漏首字 '1小王' 仍命中
+  const mMixedMiss = matchSelfKillRow({ text: '1小王 贤者', killer: '1小王', victim: '贤者', team: 'ally', yellowBar: true }, 'S1小王')
+  report(mMixedMiss?.victim === '贤者' && mMixedMiss?.text === 'S1小王贤者', 'matchSelfKillRow 混合 ID 漏首字命中', 'S1小王贤者', mMixedMiss?.text ?? 'null')
+
+  // dropUnmarkedHits 优先认 team='enemy' / yellowBar=true
+  const { kept, dropped } = dropUnmarkedHits([
+    { t: 1, text: 'a', team: 'enemy', marker: 28.8 },
+    { t: 2, text: 'b', team: 'ally', yellowBar: true, marker: 0 }
+  ])
+  report(kept.length === 1 && dropped.length === 1 && kept[0].text === 'b', 'dropUnmarkedHits 结构化优先级', '1留1拒', `${kept.length}留${dropped.length}拒`)
+}
+console.log()
+
 if (failed > 0) {
   console.log(`失败 ${failed} 项`)
   process.exit(1)
 } else {
-  console.log(`全部通过（事件 ${killCases.length} + 匹配 ${matchCases.length} + 金框 ${markerCases.length + channelCases.length} + 变体 ${variantCases.length} + ID 推断 ${idCases.length} + autoLocalId 2 + 分段 ${segCases.length} + 取整/ROI ${ratioCases.length + roiCases.length}）`)
+  console.log(`全部通过（事件 ${killCases.length} + 匹配 ${matchCases.length} + 金框 ${markerCases.length + channelCases.length} + 变体 ${variantCases.length} + ID 推断 ${idCases.length} + autoLocalId 2 + 分段 ${segCases.length} + 取整/ROI ${ratioCases.length + roiCases.length} + 结构化 ${structCases.length + 13}）`)
 }
 

@@ -180,6 +180,72 @@ window.__ModuleLoader__.load({
 
     const STATUS_LABEL = { running: '剪辑中', completed: '完成', failed: '失败', killed: '已取消' }
 
+    // 文本是「本机 ID + 受害者」连写，切掉本机 ID 就是受害者。两种空值都要给占位符，
+    // 否则那一栏渲染成空白，看起来像界面坏了（BUGS #1 的连带修复）：
+    //   ① 整条为空（没有文本）；② 只剩本机 ID —— 理论上引擎已经不会把这种行当击杀了。
+    function victimText (text, localId) {
+      if (typeof text !== 'string' || text.length === 0) return VICTIM_PLACEHOLDER
+      if (localId && text.startsWith(localId)) return text.slice(localId.length) || VICTIM_PLACEHOLDER
+      return text
+    }
+
+    function killTimeInReel (killT, segments) {
+      const toNum = (v) => (v === null || v === undefined || v === '' || typeof v === 'boolean') ? NaN : Number(v)
+      const t = toNum(killT)
+      if (!Number.isFinite(t) || !Array.isArray(segments) || segments.length === 0) return null
+      let offset = 0
+      for (const seg of segments) {
+        const start = toNum(seg && seg.start)
+        const end = toNum(seg && seg.end)
+        if (!Number.isFinite(start) || !Number.isFinite(end)) continue
+        const dur = Math.max(0, end - start)
+        if (t >= start - 0.01 && t <= end + 0.01) return offset + Math.max(0, Math.min(dur, t - start))
+        offset += dur
+      }
+      return null
+    }
+
+    /** 安全的 <video> 跳转：元数据未就绪时只挂唯一监听，避免连点叠监听与反复 load()。 */
+    function useVideoSeek (videoRef, resetKey) {
+      const pendingSeekRef = useRef(null)
+      const listenerRef = useRef(null)
+      const clearPending = useCallback(() => {
+        const el = videoRef.current
+        if (el && listenerRef.current) {
+          el.removeEventListener('loadedmetadata', listenerRef.current)
+        }
+        listenerRef.current = null
+        pendingSeekRef.current = null
+      }, [videoRef])
+      useEffect(() => clearPending, [resetKey, clearPending])
+      return useCallback((timeInReel) => {
+        const el = videoRef.current
+        if (!el || !Number.isFinite(timeInReel)) return
+        const target = Math.max(0, timeInReel - 1.5)
+        if (el.readyState >= 1) {
+          clearPending()
+          el.currentTime = target
+          el.play().catch(() => {})
+          return
+        }
+        pendingSeekRef.current = target
+        if (!listenerRef.current) {
+          const onMeta = () => {
+            const nextTime = pendingSeekRef.current
+            listenerRef.current = null
+            pendingSeekRef.current = null
+            if (nextTime !== null && Number.isFinite(nextTime)) {
+              el.currentTime = nextTime
+              el.play().catch(() => {})
+            }
+          }
+          listenerRef.current = onMeta
+          el.addEventListener('loadedmetadata', onMeta, { once: true })
+        }
+        if (el.networkState === 0) el.load()
+      }, [videoRef, clearPending])
+    }
+
     function HighlightCard (props) {
       const block = props && props.block
       const done = Boolean(block && typeof block === 'object' && 'kind' in block)
@@ -306,15 +372,6 @@ window.__ModuleLoader__.load({
         return () => clearTimeout(timer)
       }, [revealState])
 
-      // 文本是「本机 ID + 受害者」连写，切掉本机 ID 就是受害者。两种空值都要给占位符，
-      // 否则那一栏渲染成空白，看起来像界面坏了（BUGS #1 的连带修复）：
-      //   ① 整条为空（没有文本）；② 只剩本机 ID —— 理论上引擎已经不会把这种行当击杀了。
-      const victimOf = (text) => {
-        if (typeof text !== 'string' || text.length === 0) return VICTIM_PLACEHOLDER
-        if (localId && text.startsWith(localId)) return text.slice(localId.length) || VICTIM_PLACEHOLDER
-        return text
-      }
-
       const revealButton = mediaUrl
         ? h('button', { type: 'button', style: styles.button, onClick: reveal, title: outPath || '' }, '打开目录')
         : null
@@ -371,7 +428,7 @@ window.__ModuleLoader__.load({
         shownKills.length > 0 && h('ul', { style: styles.kills },
           shownKills.map((kill, index) => h('li', { key: `${kill.t}-${index}`, style: styles.killRow },
             h('span', { style: styles.killTime }, `${Number(kill.t).toFixed(1)}s`),
-            h('span', { style: styles.killText }, victimOf(kill.text))
+            h('span', { style: styles.killText }, victimText(kill.text, localId))
           )),
           kills.length > MAX_KILLS ? h('li', { key: 'more', style: { ...styles.muted, gridColumn: '1 / -1' } }, `… 另有 ${kills.length - MAX_KILLS} 条`) : null
         ),
@@ -910,6 +967,9 @@ window.__ModuleLoader__.load({
 .ar-kill { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 1px 0; font-size: 10.5px; }
 .ar-kill-time { flex: 0 0 auto; width: 40px; color: var(--ar-faint); font-family: ${MONO}; text-align: right; font-variant-numeric: tabular-nums; }
 .ar-kill-text { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--ar-ink-2); white-space: nowrap; text-overflow: ellipsis; }
+.ar-kill-btn { width: 100%; border: 0; border-radius: 5px; background: transparent; color: inherit; font-family: inherit; text-align: left; cursor: pointer; padding: 2px 4px; transition: background-color 0.14s ease, color 0.14s ease; }
+.ar-kill-btn:hover, .ar-kill-btn:focus-visible { background: var(--ar-coral-soft); color: var(--ar-coral-ink); }
+.ar-kill-btn:hover .ar-kill-time, .ar-kill-btn:hover .ar-kill-text, .ar-kill-btn:focus-visible .ar-kill-time, .ar-kill-btn:focus-visible .ar-kill-text { color: var(--ar-coral-ink); }
 .ar-kill-more { grid-column: 1 / -1; padding: 1px 0; color: var(--ar-faint); font-size: 10px; }
 .ar-result-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ar-ghost { display: inline-flex; align-items: center; gap: 5px; min-height: 24px; padding: 4px 8px; border: 1px solid var(--ar-line); border-radius: 7px; background: var(--ar-card); color: var(--ar-ink-2); font-family: inherit; font-size: 10px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color 0.15s ease, border-color 0.15s ease; }
@@ -1391,21 +1451,7 @@ window.__ModuleLoader__.load({
         }).catch(() => {})
       }, [])
 
-      const seekToKill = useCallback((timeInReel) => {
-        const el = videoRef.current
-        if (!el || !Number.isFinite(timeInReel)) return
-        const target = Math.max(0, timeInReel - 1.5)
-        const apply = () => {
-          el.currentTime = target
-          el.play().catch(() => {})
-        }
-        if (el.readyState < 1) {
-          el.addEventListener('loadedmetadata', apply, { once: true })
-          el.load()
-        } else {
-          apply()
-        }
-      }, [])
+      const seekToKill = useVideoSeek(videoRef, activeId)
 
       const summary = (data && data.summary) || { reels: 0, kills: 0, unanalyzed: 0 }
       const counts = {
@@ -1721,6 +1767,8 @@ window.__ModuleLoader__.load({
       const triggerRef = useRef(null)
       const savedDirRef = useRef('')
       const focusMenuRef = useRef(false)
+      const panelVideoRef = useRef(null)
+      const seekPanelToKill = useVideoSeek(panelVideoRef, run && run.id ? run.id : null)
 
       useEffect(() => {
         try { localStorage.setItem(THEME_KEY, theme) } catch {}
@@ -2398,7 +2446,7 @@ window.__ModuleLoader__.load({
       const param = (key) => {
         const isPre = key === 'pre'
         const value = isPre ? pre : post
-        const safeValue = Number.isFinite(value) ? clamp(value, 0.5, 10) : 3.5
+        const safeValue = Number.isFinite(value) ? clamp(value, 0, 10) : (isPre ? 3.5 : 1.5)
         return h('div', { className: 'ar-param' },
           h('div', { className: 'ar-param-head' },
             h('span', { className: 'ar-param-label' },
@@ -2538,20 +2586,37 @@ window.__ModuleLoader__.load({
           h('div', { className: 'ar-stats' },
             `${kills.length} ${t('unit.kills')} · ${segments.length} ${t('unit.segments')} · ${run.duration ?? '?'}s · ${run.sizeMb ?? '?'} MB`
           ),
-          run.id && h('video', {
-            key: run.id,
+          (run.mediaUrl || run.id) && h('video', {
+            ref: panelVideoRef,
+            key: run.mediaUrl || run.id,
             className: 'ar-video',
-            // 按 run 取：面板里改了输出目录但还没保存时，成片不在默认目录下
-            src: `${MEDIA}/run/${encodeURIComponent(run.id)}/highlight_reel.mp4`,
+            style: run.media && run.media.width && run.media.height
+              ? { aspectRatio: `${run.media.width} / ${run.media.height}` }
+              : undefined,
+            // 优先用后端返回的本机 HTTP origin URL（避开 Electron 自定义协议无法拖进度）
+            src: run.mediaUrl || `${MEDIA}/run/${encodeURIComponent(run.id)}/highlight_reel.mp4`,
             controls: true,
             preload: 'metadata',
             playsInline: true
           }),
           kills.length > 0 && h('div', { className: 'ar-kills' },
-            kills.slice(0, 8).map((kill, index) => h('div', { key: `${kill.t}-${index}`, className: 'ar-kill' },
-              h('span', { className: 'ar-kill-time' }, `${Number(kill.t).toFixed(1)}s`),
-              h('span', { className: 'ar-kill-text' }, kill.text)
-            )),
+            kills.slice(0, 8).map((kill, index) => {
+              const timeInReel = killTimeInReel(kill.t, segments)
+              const label = victimText(kill.text, run.localId)
+              const content = [
+                h('span', { key: 't', className: 'ar-kill-time' }, `${Number(kill.t).toFixed(1)}s`),
+                h('span', { key: 'v', className: 'ar-kill-text' }, label)
+              ]
+              return timeInReel !== null
+                ? h('button', {
+                  key: `${kill.t}-${index}`,
+                  type: 'button',
+                  className: 'ar-kill ar-kill-btn',
+                  title: t('wall.killsJump'),
+                  onClick: () => seekPanelToKill(timeInReel)
+                }, content)
+                : h('div', { key: `${kill.t}-${index}`, className: 'ar-kill' }, content)
+            }),
             kills.length > 8 ? h('div', { className: 'ar-kill-more', key: 'more' }, t('unit.more').replace('{n}', String(kills.length - 8))) : null
           ),
           h('div', { className: 'ar-result-row' },
