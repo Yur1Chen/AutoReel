@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
   把 plugin/ 打成一个可分发的 .tgz（自带引擎、kfocr 与 OCR 模型）。
@@ -29,7 +29,8 @@ $dist = Join-Path $repo 'dist'
 $stage = Join-Path $dist 'stage'
 $pkg = Join-Path $stage 'package'
 
-$version = '0.3.2'
+$version = (Get-Content -LiteralPath (Join-Path $plugin 'package.json') -Raw | ConvertFrom-Json).version
+if (-not $version) { throw '无法从 plugin/package.json 读取 version' }
 
 function Copy-Tree([string]$From, [string]$To) {
     New-Item -ItemType Directory -Force -Path $To | Out-Null

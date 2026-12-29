@@ -2,6 +2,44 @@
 
 版本号跟随插件包（`plugin/package.json`）；命令行引擎与 `kfocr` 随包一起发，不单独版本化。
 
+## 0.4.0 — 2026-12-29
+
+引入击杀条「先切后识」与结构化 OCR 通道、严格双边金框判定、默认 2× 上采样提速与 `hybrid`
+粗精两阶段抽帧；同步补齐原子落盘、并发作品库、安全与前端交互修复，并新增 Rust/JS 回归测试。
+同一条金样素材（`2026.11.30 - 22.54.29.03.DVR.mp4`）在 `full`、`hybrid` 与 `--no-crop`
+三种模式下成片 SHA-256 均保持 `8DC3DE69EA41`，与 0.3.2 逐字节一致。
+
+### OCR 与事件判定
+
+- **击杀条先切后识**（`cb4336e`）：`kfocr` 拆分 `killer` 与 `victim` 两段分别识别，从源头避免枪械图标粘连；`scripts/highlight.mjs` 接通 `--no-crop` 与 `[crop]` 统计汇总。
+- **结构化 `S\t` 通道与双边黄框判据**：`kfocr` 新增 `--structured` 输出 `S\t<team>\t<yellow_border:0|1>\t<killer>\t<victim>`（帧间去重同步缓存并回放）；`self_yellow_border` 要求左侧为我方阵营色、存在竖向黄框边，且其左侧头像框区间内上下边缘同时命中黄框，从根源免疫敌方金发头像（BUG #4）与暖色背景分散噪点；同时修复 `has_yellow_bar` 在单侧暖黄时误回退 `NarrowWindow` 的问题。
+- **混合 ID 保护与杂字清洗**：`scripts/lib/events.mjs` 新增 `cleanKillerText` 与 `matchSelfKillRow`；`autoLocalId` 结构化直投采用 raw / clean 双轨计票，既能合并 `6薛之谦` / `PA薛之谦` 等随机杂字前缀，又能保全 `S1小王` / `DJ阿强` 等真实混合 ID；`dropUnmarkedHits` 优先认可结构化 `team` / `yellowBar`。
+- **上采样倍率可控**：`third_party/tack-ocr` 新增 `recognize_bgra_with_upscale`（带倍率校验与 `checked_mul`）；`kfocr` 新增 `--upscale <0|2|3|4>`，`crop_mode` 默认 `2`（空 `TACK_OCR_UPSCALE` 视作未设置），`--no-crop` 保持原有默认兼容。
+
+### 性能与可靠性
+
+- **`--extract hybrid` 粗精两阶段抽帧**：先用 `keyframe`（自动硬解）粗扫定位非敌方活跃窗口（非对称前扩 `[-5s, +2s]`），再仅对活跃窗口用 `-ss ... -i ... -t ...` 软解精扫；GOP 不符、无时长且窗口过多、活跃占比 ≥75% 或精扫异常时自动回退 `full`；无候选时直接报错提示未检测到本机击杀。
+- **跨文件原子提交与临时目录清理**：`highlight.mjs` 在 `outDir` 内将 `concat`、`ffprobe`、`kills.json`、`poster.jpg` 全部基于 `.tmp` 准备完毕后再集中 `rename` 提交；启动时异步容错清扫 `os.tmpdir()` 下超过 24 小时的遗留 `hc-capture-*` 与 `AutoReel/*`（Windows 小写比较、`lstat` 跳过符号链接）。
+- **并发作品库与 LRU 缓存**：`plugin/lib/library.js` 将 `probeCache` 升级为 500 条 LRU（失败结果不入缓存），`ensurePoster` 增加 `posterInFlight` 去重与随机 `.poster.*.tmp.jpg` 原子替换，目录扫描改为有界并发（默认 4）并稳定二级排序，返回 `posterMtime`。
+
+### 安全与前端修复
+
+- **修复 DNS Rebinding 无 `Origin` 绕过**：`plugin/index.js` 将 `allowRequest()` 中的 `Host` 校验提到 `if (origin !== undefined)` 之外，所有请求均强制校验 `Host`。
+- **取消任务安全隔离与竞态修复**：`launch()` 为每次运行分配安全清洗后的独立 `workDir`（校验严格位于 `os.tmpdir()/AutoReel` 内），取消收尾时先校验边界并重试删除再释放 `activeId`；`/autoreel/api/cut` 将 `activeId` 忙检查提到 `try` 最顶部；`saveStoredSettings` 增加临时文件随机后缀与 Windows `renameSync` 重试；`posterUrl` 追加 `?v=<posterMtime>` 防缓存。
+- **前端面板与海报墙修复**：`plugin/client.js` 修复滑块 `0s` 被夹成 `0.5s` 与 `post` 回落值错误；结果预览 `<video>` 改用后端本机 HTTP origin `run.mediaUrl`；提取 `victimText`、`killTimeInReel`（`0.01s` 容差并过滤空值）与 `useVideoSeek`（单一 `loadedmetadata` 监听，防止连点叠监听与反复 `load()`），面板击杀明细支持剥除本机 ID 并点击跳播。
+
+### 测试与 CI
+
+- `kfocr` 新增 10 条单元测试，`third_party/tack-ocr` 新增 `upscale` 校验测试（82 条全过），`scripts/test-events.mjs` 扩充结构化与混合 ID 用例，`scripts/test-host.mjs` 补齐无 `Origin` / 空 `Host` / IPv6 / `?v=` 媒体断言。
+- `.github/workflows/ci.yml` 新增 `test-plugin.mjs`、`cargo test`（`kfocr`）与 `cargo test -p tack-ocr`。
+- `scripts/build-plugin.ps1` 改为直接从 `plugin/package.json` 读取版本号，消除硬编码漂移。
+
+### 实测（`Valorant 2026.11.30 - 22.54.29.03.DVR.mp4`，RTX 4070）
+
+- `--extract full`（默认，结构化 + crop + upscale=2）：抽帧 7.01–10.04s / OCR **2.3–2.5s** / 切片 9.2–9.3s / 合计 **19.2–22.2s**（5 杀 / 5 段 / 25.02s / 57.9 MB / `8DC3DE69EA41`）
+- `--extract hybrid`：粗扫 CUDA 0.95s + 精扫 4.18s（50s/120s）/ 总 OCR 4.1s / 合计 **17.5–19.7s**（5 杀 / 5 段 / 25.02s / 57.9 MB / `8DC3DE69EA41`）
+- `--no-crop`：抽帧 6.96s / OCR 2.6s / 切片 9.4s / 合计 **19.4s**（5 杀 / 5 段 / 25.02s / 57.9 MB / `8DC3DE69EA41`）
+
 ## 0.3.2 — 2026-12-01
 
 修两条判定逻辑：auto 档推断本机 ID 时，若「我被杀」那行的敌方是拉丁 ID，会把本机 ID 截短一个字，
