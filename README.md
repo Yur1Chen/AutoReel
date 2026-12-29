@@ -6,11 +6,11 @@
 
 ## 功能
 
-- **自动认本机玩家**：按行首黄色头像框判定，换账号、换局都不用传 ID；每一行再看行首金框，敌方击杀与撞名不会误剪。
+- **自动认本机玩家**：0.4.0 起采用「先切后识」+ 结构化 `S\t` 通道（`team` / `yellow_border` / `killer` / `victim`）与严格双边金框判定，免疫敌方金发头像与暖色背景噪点；raw/clean 双轨计票既合并随机杂字，也保全 `S1小王` / `DJ阿强` 等真实混合 ID。
 - **分辨率自适应**：1080p / 2K / 4K / 21:9 / 16:10 共用一套 ROI 规则（高度相对 1440p 等比缩放、贴右边缘），不用配参数。
 - **按屏幕占位重建 killfeed**：复活后再杀、跨回合重名、同屏多条都不会漏剪或重复剪；连杀并成一段，段与段不重叠。
 - **单一 JS 引擎**：Node 编排，OCR 走自带的 `kfocr.exe`（Rust + rten），不需要 PowerShell。
-- **不跑无用的 OCR**：空槽帧在推理前就被像素判据跳过，连续同帧复用上一次结果；720 帧里通常只有 139–159 帧真推理，OCR 32.3s → 2.9s，成片逐字节不变。
+- **不跑无用的 OCR**：空槽帧在推理前就被像素判据跳过，连续同帧复用上一次结果；先切后识默认 `--upscale 2`，120s 素材实测 OCR 仅 **2.3–2.5s**（总耗时 **19.2–22.2s**），可选 `--extract hybrid`（粗扫 CUDA + 精扫活跃窗口，实测 **17.5–19.7s** 且成片逐字节一致）。
 - **三种用法**：对话工具 `auto_reel`、右栏面板、命令行；成片另外汇成海报墙。
 
 ## 安装
@@ -50,8 +50,10 @@ https://github.com/Yur1Chen/AutoReel/releases/latest/download/auto-reel.tgz
 ```powershell
 node scripts\highlight.mjs --source "<...>.DVR.mp4" --models "D:\path\to\models" --release
 # 常用：--pre 3.5 --post 1.5 --out <目录> --roi "x,w,h,y1,y2,y3" --scan-fps 2
-# 提速：--fast-copy（切片 9.0s→0.6s，段首尾对齐关键帧，体积约 2×）
+# 提速：--extract hybrid（关键帧粗扫 + 活跃窗口软解精扫，兼得速度与帧级精度）
+#       --fast-copy（切片 9.0s→0.6s，段首尾对齐关键帧，体积约 2×）
 #       --extract keyframe（抽帧 9.45s→1.21s，取样帧差 ±1 帧，个别判定会变）
+# 调试/A/B：--upscale <0|2|3|4>（先切后识默认 2）  --no-crop（关掉先切后识）
 ```
 
 完整参数见 [scripts/highlight.mjs](scripts/highlight.mjs) 的文件头注释。
@@ -59,19 +61,19 @@ node scripts\highlight.mjs --source "<...>.DVR.mp4" --models "D:\path\to\models"
 ## 它是怎么工作的
 
 1. **抽帧**：ffmpeg 一次解码 + `split=3`，按 2fps 裁出击杀条 3 个槽位（120s 素材 720 张 PNG）。
-2. **OCR**：`kfocr --list` 分批识别（批长 60）；空槽与连续同帧在推理前挡掉，同时采样行首黄框判断本机玩家。
-3. **重建**：按屏幕占位把 OCR 结果还原成击杀事件（复活、跨回合、同屏多条），合并 OCR 抖动变体，按单场击杀数定 `tier`。
-4. **切片 + 拼接**：每段取击杀前 3.5s 到后 1.5s，段间钳制不重叠；每段默认用 x264 重编码，再无损 concat 并加 `+faststart`。
+2. **OCR**：`kfocr --list` 分批识别（批长 60，默认开启先切后识、`--structured` 与 `--upscale 2`）；拆出 `killer` / `victim` 分别识别，空槽与连续同帧在推理前挡掉，同时采样严格双边黄框判断本机玩家。
+3. **重建**：优先走结构化 `team` / `yellowBar` / `killer` / `victim` 通道（非结构化行自动回退前缀匹配），按屏幕占位还原击杀事件、合并 OCR 抖动变体，按单场击杀数定 `tier`。
+4. **切片 + 拼接**：每段取击杀前 3.5s 到后 1.5s，段间钳制不重叠；每段默认用 x264 重编码，再无损 concat 并加 `+faststart`；成片、`kills.json` 与封面全部先写 `.tmp` 再集中原子 `rename` 提交。
 
 ## 产出物
 
 `out/<素材名>/`（源码安装默认写仓库 `out/`，tgz 安装默认写 `%LOCALAPPDATA%\AutoReel\out`；素材名 = 文件名去掉 `Valorant ` 前缀和 `.DVR` 后缀）：
 
 - `highlight_reel.mp4`：成片；
-- `kills.json`：侧车，记录每杀的时间、受害者、段号、`tier` 与本机 ID；
-- `poster.jpg`：封面，960 宽，从成片里取的一帧（优先最高连杀段）。
+- `kills.json`：侧车，记录每杀的时间、`killer` / `victim` / `team`、段号、`tier` 与本机 ID；
+- `poster.jpg`：封面，960 宽，从成片里取的一帧（优先最高连杀段）；海报墙 `posterUrl` 带 `?v=<posterMtime>` 防缓存。
 
-后两份只给作品库/海报墙读，删了不影响成片：缺 `kills.json` 时那一部显示「待分析」，缺 `poster.jpg` 会按需补一张。中间产物（抽帧、OCR 结果、切片）默认放系统临时目录，跑完删除；要排查或复用加 `--keep-work`，配合 `--reuse`。
+后两份只给作品库/海报墙读，删了不影响成片：缺 `kills.json` 时那一部显示「待分析」，缺 `poster.jpg` 会按需补一张；作品库支持 4 并发扫描与 LRU 探测缓存。中间产物（抽帧、OCR 结果、切片）默认放系统临时目录（每次运行独立隔离目录），跑完删除；要排查或复用加 `--keep-work`，配合 `--reuse`。
 
 ## 作品库（海报墙）
 
@@ -97,8 +99,9 @@ out/            成片（不入库）
 
 | 文档 | 内容 |
 |---|---|
-| [CHANGELOG.md](CHANGELOG.md) | 版本日志；0.3.2 的两条判定修复、0.3.0 的引擎收敛与四路一致性复核 |
-| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | 实测：端到端与分阶段耗时、抽帧/编码 A/B、批处理拐点、测量环境的坑 |
+| [CHANGELOG.md](CHANGELOG.md) | 版本日志；0.4.0 的结构化 OCR 通道 / hybrid 抽帧 / 安全修复，0.3.2 的判定修复，0.3.0 的引擎收敛 |
+| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | 实测：端到端与分阶段耗时、0.4.0 先切后识 / `upscale` / `hybrid` A/B、编码与批处理拐点 |
+| [docs/KFOCR-CROP.md](docs/KFOCR-CROP.md) | `kfocr` 击杀条先切后识的判据、参数、边界与验证方法 |
 | [docs/ENGINE-NOTES.md](docs/ENGINE-NOTES.md) | 本机 ID 推断、事件重建模型、修过的 bug、JS 移植的语义坑 |
 | [docs/PLUGIN-PLAN.md](docs/PLUGIN-PLAN.md) | 实现设计与契约：双半结构、路由、作业、0.3.0 的沿革 |
 | [docs/PUBLISHING.md](docs/PUBLISHING.md) | 分发待办、安装三条路的取舍、已知坑 |
